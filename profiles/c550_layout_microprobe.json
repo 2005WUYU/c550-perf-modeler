@@ -1,0 +1,104 @@
+{
+  "probe_name": "c550_standalone_layout_and_aten_dispatch_microprobe",
+  "source_artifact": "qwen3-4b-replay/layout-control/layout-measurements.json",
+  "started_utc": "2026-11-23T11:50:40.267530+00:00",
+  "device": "MetaX C550",
+  "uuid": "f6bdc3ba-892c-7630-2aef-1d9e1314aad0",
+  "torch": "2.8.0+metax3.7.0.7",
+  "warmup": 8,
+  "event_repeats": 15,
+  "device_only_repeats": 8,
+  "geometry": "B=4, H=32, D=128, K in {129, 2049, 2055}",
+  "cases": [
+    {
+      "length": 129,
+      "mode": "dense_contiguous_native",
+      "input_shape": [4, 32, 128, 129],
+      "input_stride": [528384, 16512, 129, 1],
+      "output_stride": [528384, 16512, 129, 1],
+      "first_idle_event_us": 30.72,
+      "queued_event_median_us": 22.272,
+      "device_kernel_mean_us": 13.28
+    },
+    {
+      "length": 129,
+      "mode": "transposed_dense_native",
+      "input_shape": [4, 32, 128, 129],
+      "input_stride": [528384, 16512, 1, 128],
+      "output_stride": [528384, 16512, 1, 128],
+      "first_idle_event_us": 29.952,
+      "queued_event_median_us": 22.528,
+      "device_kernel_mean_us": 13.12
+    },
+    {
+      "length": 129,
+      "mode": "transposed_dense_contiguous_out",
+      "input_shape": [4, 32, 128, 129],
+      "input_stride": [528384, 16512, 1, 128],
+      "output_stride": [528384, 16512, 129, 1],
+      "first_idle_event_us": 76.288,
+      "queued_event_median_us": 73.216,
+      "device_kernel_mean_us": 61.856
+    },
+    {
+      "length": 2049,
+      "mode": "transposed_dense_native",
+      "input_shape": [4, 32, 128, 2049],
+      "input_stride": [8392704, 262272, 1, 128],
+      "output_stride": [8392704, 262272, 1, 128],
+      "first_idle_event_us": 206.848,
+      "queued_event_median_us": 190.72,
+      "device_kernel_mean_us": 181.472
+    },
+    {
+      "length": 2049,
+      "mode": "transposed_dense_contiguous_out",
+      "input_shape": [4, 32, 128, 2049],
+      "input_stride": [8392704, 262272, 1, 128],
+      "output_stride": [8392704, 262272, 2049, 1],
+      "first_idle_event_us": 959.744,
+      "queued_event_median_us": 953.088,
+      "device_kernel_mean_us": 941.152
+    },
+    {
+      "length": 2049,
+      "mode": "dense_contiguous_native",
+      "input_shape": [4, 32, 128, 2049],
+      "input_stride": [8392704, 262272, 2049, 1],
+      "output_stride": [8392704, 262272, 2049, 1],
+      "first_idle_event_us": 198.144,
+      "queued_event_median_us": 190.72,
+      "device_kernel_mean_us": 180.896
+    },
+    {
+      "length": 2055,
+      "mode": "transposed_dense_contiguous_out",
+      "input_shape": [4, 32, 128, 2055],
+      "input_stride": [8417280, 263040, 1, 128],
+      "output_stride": [8417280, 263040, 2055, 1],
+      "first_idle_event_us": 952.32,
+      "queued_event_median_us": 945.664,
+      "device_kernel_mean_us": 933.952
+    },
+    {
+      "length": 2055,
+      "mode": "dense_contiguous_native",
+      "input_shape": [4, 32, 128, 2055],
+      "input_stride": [8417280, 263040, 2055, 1],
+      "output_stride": [8417280, 263040, 2055, 1],
+      "first_idle_event_us": 198.4,
+      "queued_event_median_us": 191.488,
+      "device_kernel_mean_us": 181.952
+    },
+    {
+      "length": 2055,
+      "mode": "transposed_dense_native",
+      "input_shape": [4, 32, 128, 2055],
+      "input_stride": [8417280, 263040, 1, 128],
+      "output_stride": [8417280, 263040, 1, 128],
+      "first_idle_event_us": 199.936,
+      "queued_event_median_us": 191.488,
+      "device_kernel_mean_us": 182.048
+    }
+  ]
+}

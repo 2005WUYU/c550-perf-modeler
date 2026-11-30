@@ -1,0 +1,294 @@
+{
+  "device": "MetaX C550",
+  "arch": "xcore1002",
+  "software": "MACA 3.7",
+  "link": "metaxlink",
+  "world": 4,
+  "dtype": "bf16",
+  "observations": [
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 1024,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 6144,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 6146,
+      "symbols": [
+        "mcclKernel_AllGather_RING_LL_Sum_int8_t(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 6148,
+      "symbols": [
+        "mcclKernel_AllGather_RING_LL_Sum_int8_t(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 6152,
+      "symbols": [
+        "mcclKernel_AllGather_RING_LL_Sum_int8_t(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 6160,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 6176,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 6208,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 6272,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 16384,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 49154,
+      "symbols": [
+        "mcclKernel_AllGather_RING_LL_Sum_int8_t(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 65472,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 80000,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 98240,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 98304,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_LL_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 131072,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 262144,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 524288,
+      "symbols": [
+        "mcclkernel_AllGather_FC4_int8_t(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_gather",
+      "bytes_per_rank": 4194304,
+      "symbols": [
+        "mcclKernel_AllGather_RING_SIMPLE_Sum_int8_t(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 1024,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 6144,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 6146,
+      "symbols": [
+        "mcclKernel_AllReduce_TREE_LL_Sum_mccl_bfloat16(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 6148,
+      "symbols": [
+        "mcclKernel_AllReduce_TREE_LL_Sum_mccl_bfloat16(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 6152,
+      "symbols": [
+        "mcclKernel_AllReduce_TREE_LL_Sum_mccl_bfloat16(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 6160,
+      "symbols": [
+        "mcclKernel_AllReduce_TREE_LL_Sum_mccl_bfloat16(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 6176,
+      "symbols": [
+        "mcclKernel_AllReduce_TREE_LL_Sum_mccl_bfloat16(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 6208,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 6272,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 16384,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 49154,
+      "symbols": [
+        "mcclKernel_AllReduce_RING_LL_Sum_mccl_bfloat16(mcclDevComm*, unsigned long, mcclWork*)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 65472,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 80000,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 98240,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 98304,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_LL_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 131072,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 262144,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 524288,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    },
+    {
+      "op": "all_reduce",
+      "bytes_per_rank": 4194304,
+      "symbols": [
+        "mcclKernel_AllReduce_FC4_Sum_mccl_bfloat16(fcinfo)"
+      ]
+    }
+  ],
+  "sources": [
+    "build/operator_evidence/111-mccl-dispatch.tgz",
+    "build/operator_evidence/111-mccl-alignment.tgz"
+  ],
+  "library": {
+    "package": "mccl_3.7.0",
+    "package_version": "3.7.0.38",
+    "toolkit": "MACA 3.7.0.38",
+    "runtime_api_version": "2.16.5",
+    "mcclGetVersion": 21605,
+    "shared_object": "/opt/maca-3.7.0/lib/libmccl.so",
+    "container_image_id": "sha256:b2662f3e02b13c9753399046ebb2b6e2b210f95a2f5bf65fb54fd3ffb4f32a1c",
+    "physical_topology": "fully_connected",
+    "algorithm_controls": "MCCL defaults; no protocol or algorithm override",
+    "tuning_file": "/opt/maca-3.7.0/etc/tuning.cfg",
+    "tuning_file_sha256": "78f6f7369f8133c73430f8af9fd31fadde7fe7b699402dcc89a0138a42cedf44",
+    "tuning_file_scope": "The packaged 18-line file has Ring and Tree entries and no FC4/FC4_LL selector. It gives no FC_LL threshold for this node. The package file list contains no selector source."
+  }
+}

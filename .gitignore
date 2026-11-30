@@ -1,0 +1,26 @@
+# Build artifacts, local experiment outputs, and third-party checkouts
+build/
+work/
+uni3sim/
+h200_gpu_perf_calibrator.tar.gz
+
+# Python bytecode and tooling caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.o
+*.dylib
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+
+# OS, IDE, and cloud-sync temporary files
+.DS_Store
+.tmp.*
+*.log
+*.pid
+.vscode/
+.idea/

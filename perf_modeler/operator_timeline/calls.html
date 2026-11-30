@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>逐次算子调用 · C550</title>
+<link rel="stylesheet" href="/operator-timeline/style.css"><link rel="stylesheet" href="/operator-calls/calls.css">
+<script defer src="/operator-calls/calls.js"></script>
+</head>
+<body>
+<header><div class="wrap head"><a href="/">← 建模工作台</a><a href="/operator-timeline">迭代记录与流水线 →</a></div></header>
+<main class="wrap">
+<h1>逐次算子调用</h1>
+<p id="scope">读取本地 Kineto 与 Dispatcher 记录…</p>
+<div class="selectors">
+<label>采样窗口 <select id="window"></select></label><label>Rank <select id="rank"></select></label>
+<label>记录层 <select id="level"></select></label>
+</div>
+<section class="panel card"><h2>证据分布</h2><label>统计范围 <select id="population"><option value="local">当前窗口与 rank</option><option value="global">全部窗口与 rank</option></select></label><p id="denominator"></p><div id="counts"></div><p id="errors"></p><details><summary>采样范围和判定依据</summary><p id="method"></p><pre id="captures"></pre></details></section>
+<section class="panel card"><h2>调用顺序</h2>
+<div class="selectors"><label>请求 <select id="request"></select></label><label>判定 <select id="category"></select></label>
+<label>算子名或契约 ID <input type="search" id="query"></label>
+<label>跳到原始序号 <input id="ordinal" type="number" min="0"></label><button id="jump">查看调用</button></div>
+<p id="status" role="status"></p>
+<div class="table-scroll"><table><thead><tr><th>序号</th><th>步</th><th>算子 / 事件</th><th>预测 µs</th><th>原生 µs</th><th>实作 µs</th><th>预测 − 原生 µs</th><th>证据</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="pager"><button id="prev">上一页</button><button id="next">下一页</button><span id="range"></span></div></section>
+<section id="detail" class="panel card" aria-live="polite" hidden></section>
+</main></body></html>

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PyTorch 算子预测 · C550</title>
+  <link rel="stylesheet" href="/operator-timeline/style.css">
+  <style>
+    .page { max-width: 1150px; }
+    [hidden] { display: none !important; }
+    .edit-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 18px; }
+    .card { padding: clamp(16px, 2vw, 26px); border: 1px solid var(--line); border-radius: 9px; background: white; }
+    label { display: block; font-weight: 650; margin: 0 0 8px; }
+    textarea, input { display: block; width: 100%; border: 1px solid #afc1c4; border-radius: 5px; padding: 10px; color: var(--ink); background: #f9fbfb; font: 14px/1.55 ui-monospace, monospace; }
+    textarea { resize: vertical; }
+    #source { min-height: 185px; }
+    .optional { margin-top: 15px; }
+    .actions { display: flex; gap: 15px; align-items: center; margin: 18px 0; }
+    button { border: 0; border-radius: 6px; background: #146f68; color: #fff; padding: 10px 20px; font: inherit; font-weight: 650; cursor: pointer; }
+    button:disabled { opacity: .6; }
+    #status { overflow-wrap: anywhere; }
+    .metrics { margin: 15px 0; }
+    pre { font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; border-bottom: 1px solid var(--line); padding: 8px; }
+    .scroll { overflow-x: auto; }
+    @media(max-width:720px){ .edit-grid {grid-template-columns:1fr;} }
+  </style>
+  <script defer src="/evaluate-op/entry.js"></script>
+</head>
+<body>
+  <header><div class="wrap head page"><a href="/">← 建模工作台</a><a id="return-timeline" href="/operator-timeline">真机与预测时间线 →</a></div></header>
+  <main class="wrap page">
+    <h1>PyTorch 算子预测</h1>
+    <form id="operator-form">
+      <div class="edit-grid">
+        <section class="card">
+          <label for="source">PyTorch 函数</label>
+          <textarea id="source" spellcheck="false" required>def bias_tanh(x, bias):
+    return (x + bias).tanh()</textarea>
+          <label class="optional" for="fn">入口函数名（多个函数时填写）</label>
+          <input id="fn" placeholder="bias_tanh" autocomplete="off">
+        </section>
+        <section class="card">
+          <label for="inputs">输入张量</label>
+          <textarea rows="3" id="inputs" required spellcheck="false">{"x":{"shape":[32,768],"dtype":"fp32"},
+ "bias":{"shape":[768],"dtype":"fp32"}}</textarea>
+          <label class="optional" for="outputs">预期输出（可选）</label>
+          <textarea rows="1" id="outputs" spellcheck="false" placeholder='{"shape":[32,768],"dtype":"fp32"}'></textarea>
+          <label class="optional" for="precision">精度要求（可选）</label>
+          <textarea rows="1" id="precision" spellcheck="false" placeholder='{"min_acc_dtype":"fp32","atol":1e-5,"rtol":1e-5}'></textarea>
+          <details class="optional"><summary>通信进程组（可选）</summary>
+            <label class="optional" for="world-size">默认进程组的 rank 数</label>
+            <input type="number" id="world-size" min="1" step="1" placeholder="沿用设备档案的单机卡数">
+            <p>参与通信的 rank 数取决于进程组。函数传入子组时使用该组的成员数。</p>
+          </details>
+        </section>
+      </div>
+      <div class="actions"><button type="submit">预测算子</button><span id="status" role="status"></span></div>
+    </form>
+    <section id="result" class="card" hidden>
+      <h2>静态预测结果</h2>
+      <dl id="time-metrics" class="metrics"><div id="peak-metric" hidden><dt>峰值计算参考</dt><dd id="peak-compute"></dd></div><div><dt>选中策略（含派发）</dt><dd id="total"></dd></div><div><dt>候选核体累计</dt><dd id="body-time"></dd></div><div><dt>所选策略的理想资源参考</dt><dd id="ideal"></dd></div><div><dt>默认框架参考预测</dt><dd id="ref"></dd></div></dl>
+      <p id="search-scope"></p>
+      <p id="framework-scope" hidden></p>
+      <p id="scope"></p>
+      <h3 id="strategy-heading" class="optional">选定实现</h3><pre id="strategy"></pre>
+      <div id="stage-table" class="scroll"><table><thead><tr><th>阶段</th><th>HBM 估计 (B)</th><th>L2 估计 (B)</th><th>内存服务 (µs)</th><th>计算服务 (µs)</th><th>通信或传输服务 (µs)</th></tr></thead><tbody id="stages"></tbody></table></div>
+      <h3 class="optional">输出张量</h3><pre id="contracts"></pre>
+      <details><summary>完整预测报告</summary><pre id="raw"></pre></details>
+    </section>
+  </main>
+</body>
+</html>

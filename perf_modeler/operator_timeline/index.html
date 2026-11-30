@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>算子时间线 · C550 性能建模</title>
+  <link rel="stylesheet" href="/operator-timeline/style.css">
+  <script defer src="/operator-timeline/timeline.js"></script>
+</head>
+<body>
+  <header><div class="wrap head">
+    <a href="/">← 建模工作台</a>
+    <a href="/vllm-audit">vLLM 全量算子逐项核验总账</a>
+    <a href="/operator-calls">逐次调用与证据</a>
+    <a href="/evaluate-op">PyTorch 算子预测 →</a>
+  </div></header>
+  <main class="wrap">
+    <h1>算子时间线</h1>
+    <details class="panel evidence" id="journal">
+      <summary>全部迭代记录</summary>
+      <label class="journal-filter">查找轮次或机制 <input id="journal-filter" type="search"></label>
+      <div class="table-scroll"><table><thead><tr><th>轮次</th><th>样本组</th><th>实测结果</th></tr></thead>
+      <tbody id="journal-entries"></tbody></table></div>
+    </details>
+    <div class="selectors">
+      <label>采集轮次<select id="round"></select></label>
+      <label>算子样本<select id="case"></select></label>
+    </div>
+    <p id="status" role="status"></p>
+    <section id="strategy-checks" class="panel evidence" hidden>
+      <h2>精度、策略排名与耗时误差</h2>
+      <p id="strategy-counts"></p>
+      <p>同一输入下，符合精度契约的实现按核体中位数排名，相同时间可并列。P − C 比较所选策略的预测和对应实作。精度超差时，时间差仅供诊断。</p>
+      <div class="table-scroll"><table><thead><tr>
+        <th>契约</th><th>所选策略</th><th>所选实作精度</th><th>同精度排名</th><th>最快合格对照</th>
+        <th>原生设备活动</th><th>预测核体 P</th><th>所选实作核体 C</th><th>P − C</th><th>|P − C|</th>
+      </tr></thead><tbody id="strategy-check-rows"></tbody></table></div>
+    </section>
+    <section id="service-runs" class="panel evidence" hidden><h2 id="service-run-title">完整测试集推理</h2>
+      <p id="service-baseline" hidden></p>
+      <p id="service-endpoint-scope" hidden></p>
+      <p id="service-vendor-scope" hidden></p>
+      <div class="table-scroll"><table><thead><tr><th>版本与实现</th><th>完成题数</th><th>严格格式答对</th><th>按末行数值答对</th><th>输出 token</th><th>达到长度上限</th><th>输出 token/s</th><th>TTFT P50 (ms)</th><th>TPOT P50 (ms)</th><th>墙钟 (s)</th></tr></thead><tbody id="service-run-rows"></tbody></table></div>
+      <div id="service-planning" hidden><h3>各 rank 首次规划开销</h3><p>每个 worker 独立记录搜索耗时。两个 rank 可以并行搜索；表中保留各自累计值。</p>
+        <div class="table-scroll"><table><thead><tr><th>服务运行阶段</th><th>Rank 0 新规划数</th><th>Rank 0 规划耗时 (s)</th><th>Rank 1 新规划数</th><th>Rank 1 规划耗时 (s)</th></tr></thead><tbody id="service-planner-rows"></tbody></table></div>
+      </div>
+      <div id="service-evidence"></div>
+    </section>
+    <section id="other-service-stacks" class="panel evidence" hidden>
+      <h2>其他服务栈实测</h2>
+      <p>每份档案按自己的设备、权重、后端和图执行情况展示。完整题集的两轮同配置对照见上表。</p>
+      <div id="other-service-records"></div>
+    </section>
+    <details id="answer-pairs" class="panel evidence" hidden><summary id="answer-pair-title">250 题逐题配对</summary>
+      <p>严格格式接受末行数值及可选的“答案：”前缀。末行数值评分还会去除 Markdown 标题和成对的强调符。答案相同数统计两侧都能提取出数值的题。延迟差取回答逐字相同的题，正数表示右侧较慢。</p>
+      <div class="table-scroll"><table><thead><tr><th>左侧</th><th>右侧</th><th>完整配对</th><th>文本相同</th><th>末行数值相同</th><th>末行数值仅左 / 仅右答对</th><th>严格格式答案相同</th><th>严格格式仅左 / 仅右答对</th><th>首 token 延迟差 (ms)</th><th>每 token 延迟差 (ms)</th></tr></thead><tbody id="answer-pair-rows"></tbody></table></div>
+      <details id="question-results" hidden><summary>查看各题原始末行与两种评分</summary>
+        <label id="question-pass-label" hidden>服务轮次 <select id="question-pass"><option value="first">首遍</option><option value="warm">同进程热态</option></select></label>
+        <label>显示 <select id="question-subset"><option value="all">全部题目</option><option value="score">两臂得分不同</option><option value="format">两种评分不同</option><option value="text">回答文本不同</option></select></label>
+        <div class="table-scroll"><table><thead><tr><th>题号</th><th>标准答案</th><th>原生末行</th><th>原生严格 / 数值</th><th>替换末行</th><th>替换严格 / 数值</th><th>文本相同</th></tr></thead><tbody id="question-result-rows"></tbody></table></div>
+      </details>
+    </details>
+    <details id="service-raw-b4" class="panel evidence" hidden><summary>B4 原始逐核时间线</summary>
+      <p>按 rank 查看原生与替换两次独立 Kineto。每条时间线以本页第一条活动为起点，表中同时保留各自原始设备时间戳，单位为 µs。</p>
+      <label>Rank <select id="b4-rank"></select></label>
+      <label>活动 <select id="b4-mode"><option value="paired">已配对的 KV 写回</option><option value="all-pairs">可逐项对应的全部核</option><option value="native">全部原生设备活动</option><option value="kv">全部替换服务设备活动</option></select></label>
+      <label>筛选核名 <input type="search" id="b4-find"></label>
+      <button type="button" id="b4-prev">上一页</button> <button type="button" id="b4-next">下一页</button>
+      <p id="b4-status" role="status"></p><canvas id="b4-canvas" width="1000" height="70" style="max-width:100%" aria-label="当前页设备活动时间线"></canvas>
+      <div class="table-scroll"><table><thead id="b4-columns"></thead><tbody id="b4-rows"></tbody></table></div>
+    </details>
+    <details id="service-installed" class="panel evidence" hidden><summary>实际接入 vLLM 后的逐算子对照</summary>
+      <p>耗时按同一窗口、rank 和原生调用位置配对，各列分别取中位数。实作合计含跟随计算核的同流设备复制。</p>
+      <div class="table-scroll"><table><thead><tr><th>窗口 / rank</th><th>算子</th><th>已配对</th><th>所在图段的其余几何完全相同</th><th>原生 (µs)</th><th>实作计算核 (µs)</th><th>实作后续复制 (µs)</th><th>实作合计 (µs)</th><th>快于原生次数</th></tr></thead><tbody id="installed-rows"></tbody></table></div>
+    </details>
+    <details id="service-windows" class="panel evidence" hidden><summary>双卡短窗的覆盖与替换回放</summary>
+      <p>覆盖率按各 rank 可见设备活动的累计时长计算。两条流重叠的部分在忙碌时长中计一次。</p>
+      <div class="table-scroll"><table><thead><tr><th>轨迹</th><th>Rank</th><th>已归属活动</th><th>可预测契约</th><th>可预测调用</th><th>有核体预测的设备时间</th><th>本窗采集前已有预测</th><th>全窗有实作计时</th><th>设备忙碌 (ms)</th></tr></thead><tbody id="service-coverage-rows"></tbody></table></div>
+      <div id="replay-panel" hidden><h3>保留原始流内空隙的替换回放</h3><div class="table-scroll"><table><thead><tr><th>轨迹</th><th>Rank</th><th>替换依据</th><th>替换次数</th><th>原始跨度 (ms)</th><th>回放跨度 (ms)</th><th>跨度变化 (ms)</th><th>回放忙碌 (ms)</th></tr></thead><tbody id="service-replay-rows"></tbody></table></div></div>
+      <div id="all-collectives-panel" hidden><h3>全部采样步的 MCCL 配对</h3>
+        <div class="table-scroll"><table><thead><tr><th>MCCL 核</th><th>每卡输入元素</th><th>逐调用标注</th><th>双卡调用数</th><th>较短核体 P50 (µs)</th><th>较长核体 P50 (µs)</th><th>启动时差 P50 (µs)</th><th>结束时差 P50 (µs)</th></tr></thead><tbody id="all-collectives-rows"></tbody></table></div>
+      </div>
+      <div id="communication-panel" hidden><h3>集合通信的双卡到达时差</h3><div class="table-scroll"><table><thead><tr><th>窗口</th><th>调用</th><th>阶段 / 并发 / token</th><th>组内 Rank</th><th>配到两卡 / 可见</th><th>时钟可比</th><th>配对较短核体 (µs)</th><th>配对较长核体 (µs)</th><th>硬件预测 (µs)</th><th>主机入口时差 (µs)</th><th>设备开始时差 (µs)</th><th>设备结束时差 (µs)</th><th>两卡同时在核内 (µs)</th><th>最后到达至全部结束 (µs)</th><th>时钟对齐不确定度 (±µs)</th></tr></thead><tbody id="service-comm-rows"></tbody></table></div></div>
+      <div id="region-panel" hidden><h3>函数内的全部设备活动</h3><p>每行按函数边界累计子核。分页注意力在输入仅给形状时按页表容量估算，给出序列长度时按实际有效 token 估算。</p><div class="table-scroll"><table><thead><tr><th>函数</th><th>Rank</th><th>调用数</th><th>有效 KV 长度</th><th>原生核体之和 (µs)</th><th>仅形状预测 (µs)</th><th>有效长度预测 (µs)</th><th>所选策略实测 C (µs)</th><th>其他试跑 (µs)</th><th>实作减预测 (µs)</th><th>配对原生减实作 (µs)</th><th>实作验证</th></tr></thead><tbody id="service-region-rows"></tbody></table></div></div>
+    </details>
+    <details id="service-operators" class="panel evidence" hidden><summary>服务逐算子误差</summary>
+      <p id="service-operator-scope" hidden></p>
+      <details id="family-errors" hidden><summary>算子族预测偏差</summary>
+        <p>每个输入输出契约先取原生核体耗时中位数，再对各契约的绝对差等权平均。普通调用列只计有同契约普通样本的计算与传输。配置搜索单列，MCCL 的双卡到达与等待见通信表。最后三列只统计价格发生变化且有普通样本的同一批契约。单位为 µs。</p>
+        <div class="table-scroll"><table><thead><tr><th>算子族</th><th>Rank</th><th>已定价契约</th><th>预测高于原生</th><th>普通调用可配对</th><th>预测与原生平均绝对差</th><th>普通调用平均绝对差</th><th>已有正确实作</th><th>实作与预测平均绝对差</th><th>改价且可配对</th><th>改价前平均绝对差</th><th>事后复算平均绝对差</th></tr></thead><tbody id="family-error-rows"></tbody></table></div>
+      </details>
+      <label class="journal-filter">查找算子或契约 <input id="service-filter" type="search"></label>
+      <div class="table-scroll"><table><thead><tr><th>算子与契约</th><th>Rank</th><th>短窗调用</th><th>独立配对原生 (µs)</th><th>服务内原生 N (µs)</th><th>预测核体 P (µs)</th><th>P − N (µs)</th><th>普通调用绝对差 (µs)</th><th>所选策略实测 C (µs)</th><th>其他试跑 (µs)</th><th>实作减预测 (µs)</th><th>配对原生减实作 (µs)</th><th>实作验证</th><th>原生计时范围</th></tr></thead><tbody id="service-operator-rows"></tbody></table></div>
+    </details>
+    <details id="contract-comparisons" class="panel evidence" hidden><summary>逐算子核体对照</summary>
+      <p>单位为微秒。原型用时保留全部实测，满足本轮精度的实现计入实际收益。选择契约可查看轨迹与计数器。</p>
+      <div class="table-scroll"><table><thead><tr><th>契约</th><th>原生实测</th><th>事前预测</th><th>原型实测</th><th>原型与预测绝对差</th><th>实际收益</th><th>数值比对</th></tr></thead><tbody id="contract-comparison-rows"></tbody></table></div>
+    </details>
+    <details id="primitive-panel" class="panel evidence" hidden><summary>独立微探针实测</summary>
+      <p id="primitive-caption"></p>
+      <div class="table-scroll"><table><thead><tr id="primitive-columns"></tr></thead><tbody id="primitive-rows"></tbody></table></div>
+    </details>
+    <section id="operator-artifacts" class="panel evidence" hidden><h3>本轮算子证据</h3><div id="operator-files"></div></section>
+    <article id="comparison" hidden>
+      <section id="implementation-checks" class="panel evidence" hidden>
+        <h3>本契约同输入实测</h3>
+        <p id="implementation-families" hidden></p>
+        <p id="implementation-scope"></p>
+        <div class="table-scroll"><table><thead><tr><th>实现</th><th>该策略的事前预测 (µs)</th><th>设备核体中位数 (µs)</th><th>精度对照</th></tr></thead>
+        <tbody id="implementation-rows"></tbody></table></div>
+      </section>
+      <section id="mechanism-evidence" class="panel evidence" hidden>
+        <h3>硬件机制与实测对照</h3>
+        <p>测量条件列说明数据取自完整核还是独立控制核。改变指令顺序或寄存器用量也会改变控制核的时间，不能把各行直接相加。</p>
+        <div class="table-scroll"><table><thead><tr><th>观测项</th><th>模型推导或对照值</th><th>真机实测</th><th>单位</th><th>测量条件</th></tr></thead>
+        <tbody id="mechanism-evidence-rows"></tbody></table></div>
+      </section>
+      <details id="precision-evidence" class="panel evidence" hidden>
+        <summary>逐份输入的全输出精度</summary>
+        <div class="table-scroll"><table><thead><tr><th>输入</th><th>实现</th><th>超差元素数</th><th>输出元素数</th><th>最大绝对差</th></tr></thead>
+        <tbody id="precision-rows"></tbody></table></div>
+      </details>
+      <details id="case-contract-panel" class="panel evidence" hidden><summary>本次工具输入、计算图与逐阶段定价</summary><a id="case-spec-link" hidden>用当前求解器打开本轮实际送入的 KernelSpec</a><div id="case-contract-content"></div></details>
+      <section class="panel">
+        <div class="panel-heading">
+          <div><div id="device" class="device"></div><h2 id="op"></h2><p id="shape"></p></div>
+          <dl class="metrics">
+            <div id="peak-metric" hidden title="取各计算单元的工作量除以档案峰值的最大值，仅计计算"><dt>峰值计算参考</dt><dd id="peak-compute"></dd></div>
+            <div><dt>实测设备活动累计</dt><dd id="actual-sum"></dd></div>
+            <div><dt>预计核体用时</dt><dd id="predicted"></dd></div>
+            <div><dt>计时样本中位数</dt><dd id="sample"></dd></div>
+          </dl>
+        </div>
+        <div class="timeline-tools">
+          <div><h3>执行时间线</h3><p>两侧按各自的起点对齐，共用微秒刻度。真机各流之间的偏移和空闲间隙按原样保留。</p></div>
+          <label>缩放<select id="zoom" aria-label="时间轴缩放"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>
+        </div>
+        <div id="viewport" tabindex="0" role="region" aria-label="算子执行时间线"><div id="timeline"></div></div>
+        <div class="event-details" aria-live="polite"><h3>所选事件</h3><div id="event-info"></div></div>
+        <details><summary id="event-count">全部事件</summary><div class="table-scroll"><table><thead><tr><th>来源与执行流</th><th>事件</th><th>开始 (μs)</th><th>结束 (μs)</th><th>时长 (μs)</th></tr></thead><tbody id="events"></tbody></table></div></details>
+      </section>
+      <section class="panel evidence" id="ranking-panel" hidden aria-labelledby="ranking-heading">
+        <h3 id="ranking-heading">同一输入的候选排名</h3>
+        <p id="ranking-scope"></p>
+        <div class="table-scroll"><table class="rank-table"><thead><tr>
+          <th scope="col">实测排名</th><th scope="col">执行路径</th><th scope="col">实现与分块</th>
+          <th scope="col">事前核体</th><th scope="col">事前含派发</th><th scope="col">实测核体中位数</th>
+          <th scope="col">数值核验</th>
+        </tr></thead><tbody id="ranking-rows"></tbody></table></div>
+      </section>
+      <section class="panel evidence" id="source-phases" hidden>
+        <h3>按源码阶段对齐</h3>
+        <p>单位为微秒。真机列取每阶段设备活动累计的中位数。模型列取同一组源码原语在所选实现上的核体累计。</p>
+        <div class="table-scroll"><table><thead><tr><th>计算阶段</th><th>真机</th><th>修订前模型</th><th>当前模型</th><th>预测减实测</th><th>绝对差</th></tr></thead><tbody id="source-phase-rows"></tbody></table></div>
+      </section>
+      <section class="panel evidence" id="stage-panel" hidden><h3>eager 逐核对照</h3>
+        <div class="table-scroll"><table><thead><tr><th>PyTorch 调用</th><th>预测阶段</th><th>实测中位数</th><th>模型核时</th><th>实测减预测</th><th>Grid</th><th>Block</th><th>每线程寄存器</th></tr></thead><tbody id="stage-comparison"></tbody></table></div>
+      </section>
+      <div class="sides">
+        <section class="panel evidence"><h3>真机采集</h3><div id="measurement"></div></section>
+        <section class="panel evidence"><h3>模型策略</h3><div id="policy"></div></section>
+      </div>
+      <section id="analysis-box" class="panel evidence" hidden><h3>差异分析</h3><div id="analysis"></div></section>
+      <details class="panel evidence" id="contract-panel" hidden><summary>PyTorch 源码、输入输出与精度</summary>
+        <p><a id="open-contract">用这些输入重新预测 →</a></p>
+        <pre id="contract-code"></pre><div id="contract-fields"></div>
+      </details>
+      <details class="panel evidence" id="forecasts-panel" hidden><summary>事前预测时间、eager 与优化候选</summary>
+        <div class="table-scroll"><table><thead><tr><th>预测时间 (UTC)</th><th>eager 核体累计</th><th>eager 误差</th><th>候选实现</th><th>候选核体累计</th><th>候选含派发</th></tr></thead><tbody id="forecasts"></tbody></table></div>
+      </details>
+      <details class="panel evidence"><summary>轮次记录</summary><div id="round-info"></div></details>
+    </article>
+  </main>
+</body>
+</html>

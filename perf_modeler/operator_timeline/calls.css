@@ -1,0 +1,25 @@
+.card { padding: 18px 20px; margin: 16px 0; }
+.card h2 { font-size: 22px; }
+main > p { max-width: 100ch; white-space: pre-line; }
+.selectors { margin: 16px 0; }
+input { padding: 7px 9px; border: 1px solid #acbdc1; border-radius: 4px; font: inherit; }
+#ordinal { width: 7em; }
+button { cursor: pointer; }
+#counts { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 12px; }
+#counts span { line-height: 1.5; }
+#counts strong { color: var(--actual); margin-right: 5px; }
+#rows td:nth-child(3) { min-width: 195px; max-width: 32vw; white-space: normal; overflow-wrap: anywhere; }
+#rows tr.selected { background: #e5f3f0; }
+#rows button { color: var(--actual); text-decoration: underline; background: none; border: none; padding: 3px; }
+.pager, .detail-links { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+#detail > h3 { margin: 18px 0 6px; }
+#detail details { margin: 10px 0; }
+#detail pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; background: #f4f7f7; max-height: 36em; overflow: auto; }
+#detail summary { cursor: pointer; }
+#detail table td { max-width: 42em; white-space: normal; overflow-wrap: anywhere; }
+.detail-links button { max-width: 100%; overflow-wrap: anywhere; }
+.call-lane { display: grid; grid-template-columns: 115px 1fr; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+.call-track { height: 24px; position: relative; background: #eff4f4; }
+.call-track button { position: absolute; height: 18px; top: 3px; border: 0; min-width: 1px; border-radius: 2px; padding: 0; }
+.device-bar { background: var(--actual); }
+.model-bar { background: var(--model); }

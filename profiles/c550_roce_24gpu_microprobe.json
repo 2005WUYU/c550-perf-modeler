@@ -1,0 +1,65 @@
+{
+  "probe_type": "pure_hardware_microprobe_ibverbs_rdma_write_with_imm",
+  "path": "CPU posted IBV_WR_RDMA_WRITE_WITH_IMM; timed GPU MR -> GPU MR; host CQ",
+  "world": 24,
+  "nodes": 3,
+  "ranks_per_node": 8,
+  "measurements": [
+    {
+      "bytes_per_rank": 4096,
+      "median_us": 349.32950000000005,
+      "world_slowest_rank_samples_us": [
+        261.904,
+        388.37,
+        415.995,
+        356.119,
+        342.54,
+        334.291
+      ],
+      "per_rank_bw_gbs": 0.0117,
+      "aggregate_24rank_bw_gbs": 0.2814
+    },
+    {
+      "bytes_per_rank": 1048576,
+      "median_us": 1821.902,
+      "world_slowest_rank_samples_us": [
+        1123.021,
+        1182.688,
+        2020.476,
+        1757.379,
+        2070.405,
+        1886.425
+      ],
+      "per_rank_bw_gbs": 0.5755,
+      "aggregate_24rank_bw_gbs": 13.8129
+    },
+    {
+      "bytes_per_rank": 8388608,
+      "median_us": 3862.9674999999997,
+      "world_slowest_rank_samples_us": [
+        3864.961,
+        3860.974,
+        3822.457,
+        4004.524,
+        3875.946,
+        3859.013
+      ],
+      "per_rank_bw_gbs": 2.1715,
+      "aggregate_24rank_bw_gbs": 52.1171
+    },
+    {
+      "bytes_per_rank": 67108864,
+      "median_us": 33764.5815,
+      "world_slowest_rank_samples_us": [
+        31266.803,
+        33737.22,
+        30977.548,
+        33791.943,
+        84122.298,
+        38141.488
+      ],
+      "per_rank_bw_gbs": 1.9876,
+      "aggregate_24rank_bw_gbs": 47.7012
+    }
+  ]
+}

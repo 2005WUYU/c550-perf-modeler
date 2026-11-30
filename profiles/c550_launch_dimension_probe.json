@@ -1,0 +1,66 @@
+{
+  "probe": "write_dimensions",
+  "raw": "build/operator_evidence/79143-dispatch-probe-raw.json.gz",
+  "sha256": "a47313bc35a061bc8a4c7ffadebc8b323d0c534aa182a7862435d1b4e6424e17",
+  "calibration_device_uuid": "5bae70ea-ea85-978b-7502-10eeee674185",
+  "method": "Median paired builtin minus explicit-argument time at each CTA count. Pool adjacent points with overlapping interquartile intervals and interpolate in CTA count.",
+  "unit": "us",
+  "threads_to_cta_curve": {
+    "64": [
+      [
+        1,
+        1.024
+      ],
+      [
+        8,
+        2.304
+      ],
+      [
+        32,
+        4.864
+      ],
+      [
+        128,
+        11.264
+      ],
+      [
+        2048,
+        11.264
+      ],
+      [
+        8192,
+        5.76
+      ]
+    ],
+    "256": [
+      [
+        1,
+        1.024
+      ],
+      [
+        8,
+        2.304
+      ],
+      [
+        32,
+        4.736
+      ],
+      [
+        128,
+        11.2
+      ],
+      [
+        512,
+        11.2
+      ],
+      [
+        2048,
+        6.592
+      ],
+      [
+        8192,
+        6.592
+      ]
+    ]
+  }
+}

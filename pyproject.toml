@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "c550-perf-modeler"
+version = "0.1.0"
+description = "First-principles GPU single-operator performance modeling and optimal strategy search platform"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["ruff>=0.4"]
+
+[project.scripts]
+perf-modeler = "perf_modeler.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["perf_modeler*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>C550 · vLLM 全量契约重算</title>
+<style>
+:root{color-scheme:light;font:15px/1.55 system-ui,sans-serif;color:#1b2938;background:#f8fafb}
+body{max-width:1500px;margin:0 auto;padding:24px}a{color:#19598c}nav{display:flex;gap:20px;flex-wrap:wrap}h1{margin:22px 0 2px;font-size:28px}h2{font-size:20px;margin:24px 0 8px}p{margin:6px 0}section{background:white;border:1px solid #dce3e7;border-radius:8px;padding:14px 18px;margin:14px 0}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;vertical-align:top;padding:6px 9px;border-bottom:1px solid #e6eaec}th{color:#42576a;white-space:nowrap}td.num{text-align:right}input,select,button{padding:5px 8px;font:inherit}label{margin-right:15px}output{display:block}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}dialog{max-width:min(900px,90vw);max-height:80vh;border:1px solid #8c9ba6;border-radius:8px}#rows button{background:transparent;border:0;text-align:left;color:#19598c;cursor:pointer}#pages{margin:8px 0}details{margin:8px 0}
+</style>
+</head><body>
+<nav><a href="/vllm-audit">逐次调用与全量契约</a><a href="/vllm-audit?view=archive">历史五类统计</a><a href="/operator-timeline#journal">单算子迭代</a></nav>
+<h1>C550 · vLLM 全量契约重算</h1>
+<p>点开契约可查看输入、计算图、所选策略和设备耗时推导。</p>
+<section><output id="status">正在读取全量结果…</output><div id="headline"></div></section>
+<section id="fiveCatSection" hidden><h2>单算子五类准确度统计（统一标准）</h2>
+<p id="fiveCatHeadline"></p>
+<div class="scroll"><table><thead><tr><th>类别</th><th>判定标准</th><th>契约数</th><th>契约占比</th><th>调用次数</th><th>调用占比</th><th>中位 |P−N| µs</th><th>中位 |P−N|/N</th></tr></thead><tbody id="fiveCategories"></tbody></table></div></section>
+<section><h2>核心算子</h2><p>同一策略的真机实作与数值对照见
+<a href="/operator-timeline?round=eval-98990">打包分页在线注意力、寄存器直算 SIMT GEMM、SM D2D 复制与剩余 RMSNorm (98990)</a> ·
+<a href="/operator-timeline?round=eval-98989">HBM 活跃 CU 探针、小-M GEMM、打包 TopK 与待验微核 (98989)</a> ·
+<a href="/operator-timeline?round=fused-micro-topk-98988">Wave-Shuffle 校准、TopK 融合与微核核验 (98988)</a> ·
+<a href="/operator-timeline?round=kv-remaining-98986">剩余 KV 写入与 ArgMax 核验 (98986)</a> ·
+<a href="/operator-timeline?round=pull-fuse-split-reduce-98984">Split-R 与融合回归 (98984)</a> ·
+<a href="/operator-timeline?round=gemm-issue-cadence-98962">GEMM 供数与等待</a> ·
+<a href="/operator-timeline?round=gemm-arithmetic-98970">GEMM 累加精度与分 K</a> ·
+<a href="/operator-timeline?round=paged-simt-issue-98963">分页注意力</a> ·
+<a href="/operator-timeline?round=routed-experts-98964">分桶与分组投影</a> ·
+<a href="/operator-timeline?round=routed-precision-98967">同精度分组投影</a> · <a href="/operator-timeline?round=routed-grid-98969">大网格排序复测</a> ·
+<a href="/operator-timeline?round=dot-proof-98966">事前舍入界</a> ·
+<a href="/operator-timeline?round=host-dma-98965">跨域拷贝</a></p>
+<p>分页解码　<a href="/operator-timeline?round=paged-token-ownership-98978">wave 分工与 V 读取</a> · <a href="/operator-timeline?round=paged-output-store-98979">BF16 写回请求</a></p>
+<p>前期实验　<a href="/operator-timeline?round=paged-fold-98972">分页注意力供数与归约</a> ·
+<a href="/operator-timeline?round=kv-slot-service-98973">KV cache 索引写入</a> ·
+<a href="/operator-timeline?round=gemm-shared-fma-98974">同精度 GEMM 面板与累加</a> ·
+<a href="/operator-timeline?round=lookup-products-98976">单表缩放与双表特征交互</a> ·
+<a href="/operator-timeline?round=gemm-paired-fma-98977">GEMM 双累加链微探针</a></p><div class="scroll"><table><thead><tr><th>类型</th><th>契约</th><th>有点预测</th><th>原生对照 ≤15%</th><th>五类成立 (1~4)</th><th>其中类别 2 (C&lt;N)</th><th>待写核 (P&lt;N)</th><th>中位相对误差</th><th>中位绝对误差</th></tr></thead><tbody id="families"></tbody></table></div></section>
+<section><details id="verification"><summary>新输入的真机实作 · 数值精度、策略排名和同策略耗时</summary>
+<p>排名取自各轮通过本例容差的完整实作。分页注意力按 LLVM 摘要去重。只有一个合格实作时显示“缺同精度对照”。所选几何未对齐时保留该行，对应的 C 留空。</p>
+<div class="scroll"><table><thead><tr><th>新输入</th><th>精度实测</th><th>同精度排名</th><th>预测 P µs</th><th>所选 C µs</th><th>|P−C| µs</th><th>相对误差</th></tr></thead><tbody id="verifiedRows"></tbody></table></div></details></section>
+<section id="changes" hidden><details><summary>与上一轮相比，各算子有哪些进退</summary>
+<p>逐契约沿用同一原生参照。点击算子可筛出对应明细。</p>
+<div class="scroll"><table><thead><tr><th>算子</th><th>契约</th><th>上轮 ≤15%</th><th>本轮 ≤15%</th><th>进入</th><th>退出</th><th>本轮中位绝对误差 µs</th></tr></thead><tbody id="changedOps"></tbody></table></div></details></section>
+<section><h2>逐项重算</h2><p>原生对照使用存档的同一设备时长 N。数值精度与策略排名分别取自证明和同容差实作，缺少对照的项目保留待验证。</p>
+<label>检索 <input id="find" placeholder="算子、shape 或契约 ID"></label><label>结果 <select id="filter"><option value="">全部</option><option value="acc_five">五类准确 (类别 1+2+3+4)</option><option value="cat1_strategy_match">类别 1 (策略一致 ≤15%)</option><option value="cat2_faster_verified">类别 2 (写核快于原生 P&lt;N, C&lt;N)</option><option value="cat3_closed_time_match">类别 3 (闭源库 ≤15%)</option><option value="cat4_non_strategy_limit">类别 4 (非策略原因 ≤15%)</option><option value="cat5a_wrong_prediction">类别 5A (失败/待验证)</option><option value="pending_faster">待写核验证 (5A 中 P&lt;N)</option><option value="cat5b_unmodeled">类别 5B (尚未建模)</option><option value="pass">原生对照 ≤15%</option><option value="miss">原生对照 &gt;15%</option><option value="unknown">条件预测或待建模</option><option value="entered">本轮进入 15%</option><option value="exited">本轮退出 15%</option></select></label><div id="pages"></div><div class="scroll"><table><thead><tr><th>契约 / 输入</th><th>五类归类</th><th>调用</th><th>最早 P</th><th>上轮 P</th><th>当前 P</th><th>实作 C</th><th>原生 N</th><th>P−C µs</th><th>N/C 加速</th><th>|P−N| µs</th><th>相对误差</th><th>数值证据</th><th>同精度排序</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<dialog id="detail"><button id="close">关闭</button><h2 id="title"></h2><div id="sections"></div></dialog><script src="/operator-timeline/pool.js"></script></body></html>

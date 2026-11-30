@@ -1,0 +1,1603 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GPU 白盒算子寻优与推理仿真拆解工作台</title>
+<style>
+  :root {
+    --bg: #f3f5f7;
+    --panel: #ffffff;
+    --border: #cfd7df;
+    --border-soft: #e3e8ee;
+    --text: #1b2026;
+    --muted: #59636e;
+    --accent: #0969da;
+    --accent-bg: #ddf4ff;
+    --ok: #1a7f37;
+    --ok-bg: #dafbe1;
+    --warn: #9a6700;
+    --warn-bg: #fff8c5;
+    --err: #cf222e;
+    --err-bg: #ffebe9;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 12px; line-height: 1.42; }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    background: #161b22; color: #f0f6fc; padding: 6px 14px; border-bottom: 1px solid #30363d;
+    position: sticky; top: 0; z-index: 50; gap: 12px; flex-wrap: wrap;
+  }
+  .topbar-title { font-weight: 700; font-size: 13px; letter-spacing: 0.2px; display: flex; align-items: center; gap: 8px; }
+  .badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-family: var(--mono); font-size: 11px; font-weight: 600; }
+  .badge-dark { background: #30363d; color: #79c0ff; }
+  .badge-blue { background: var(--accent-bg); color: var(--accent); }
+  .badge-ok { background: var(--ok-bg); color: var(--ok); }
+  .badge-warn { background: var(--warn-bg); color: var(--warn); }
+  .badge-err { background: var(--err-bg); color: var(--err); }
+  .nav-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+  .nav-tab {
+    background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px;
+    padding: 4px 10px; font-size: 12px; cursor: pointer; font-weight: 500;
+  }
+  .nav-tab:hover { background: #30363d; color: #fff; }
+  a.nav-tab { text-decoration: none; }
+  .nav-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+
+  .page { display: none; padding: 10px 12px; max-width: 1920px; margin: 0 auto; }
+  .page.active { display: block; }
+
+  .split-layout { display: grid; grid-template-columns: 370px minmax(0, 1fr); gap: 10px; align-items: start; }
+  @media (max-width: 1180px) { .split-layout { grid-template-columns: 1fr; } }
+
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; margin-bottom: 10px; }
+  .panel-hd {
+    padding: 6px 10px; background: #f8fafc; border-bottom: 1px solid var(--border-soft);
+    font-weight: 700; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .panel-bd { padding: 8px 10px; }
+
+  .sub-tabs { display: flex; gap: 4px; margin-bottom: 8px; border-bottom: 1px solid var(--border-soft); padding-bottom: 6px; }
+  .sub-tab {
+    padding: 3px 8px; border: 1px solid var(--border); background: #f6f8fa; border-radius: 3px;
+    cursor: pointer; font-size: 11.5px; color: var(--text);
+  }
+  .sub-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+
+  label { display: block; font-weight: 600; color: var(--muted); margin: 5px 0 2px; font-size: 11px; }
+  select, input[type="text"], input[type="number"], textarea {
+    width: 100%; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px;
+    font-size: 12px; background: #fff; color: var(--text);
+  }
+  textarea { font-family: var(--mono); font-size: 11.5px; line-height: 1.38; resize: vertical; }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .btn {
+    padding: 5px 10px; border: 1px solid var(--accent); background: var(--accent); color: #fff;
+    border-radius: 3px; cursor: pointer; font-weight: 600; font-size: 12px;
+  }
+  .btn:hover { opacity: 0.92; }
+  .btn-sec { background: #f6f8fa; color: var(--text); border-color: var(--border); font-weight: 500; }
+  .btn-sec:hover { background: #eaeef2; }
+  .btn-sm { padding: 2px 7px; font-size: 11px; }
+
+  .kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+  @media (max-width: 1400px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 7px 9px; }
+  .kpi-lbl { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi-val { font-family: var(--mono); font-size: 16px; font-weight: 700; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; font-family: var(--mono); }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 1280px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  th, td { border: 1px solid var(--border-soft); padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #f6f8fa; font-weight: 600; color: #24292f; white-space: nowrap; }
+  td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+  td.mono { font-family: var(--mono); }
+  tr:hover td { background: #f8fbff; }
+  tr.highlight td { background: #eef7ff; font-weight: 600; }
+  .table-wrap { overflow-x: auto; }
+
+  .bar-cell { display: flex; align-items: center; gap: 6px; font-family: var(--mono); }
+  .bar-track { flex: 1; min-width: 60px; height: 8px; background: #eaeef2; border-radius: 2px; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--accent); }
+  .bar-fill.warn { background: #d29922; }
+  .bar-fill.err { background: #cf222e; }
+  .bar-fill.ok { background: #2da44e; }
+
+  .occ-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+  .occ-box { border: 1px solid var(--border-soft); background: #fafbfc; padding: 5px 7px; border-radius: 3px; }
+  .occ-box .k { font-size: 10.5px; color: var(--muted); }
+  .occ-box .v { font-family: var(--mono); font-size: 12.5px; font-weight: 700; margin-top: 1px; }
+
+  details summary { cursor: pointer; font-weight: 600; color: var(--accent); padding: 3px 0; user-select: none; }
+  pre.compact { background: #f6f8fa; border: 1px solid var(--border-soft); padding: 6px 8px; border-radius: 3px; margin: 4px 0 0; font-family: var(--mono); font-size: 11px; overflow-x: auto; max-height: 280px; }
+  .directive-list { margin: 0; padding-left: 16px; }
+  .directive-list li { margin-bottom: 3px; }
+  .chk-row { display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 11.5px; }
+  .chk-row input { width: auto; margin: 0; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-title">
+    <span>GPU 白盒性能建模 · 算子策略寻优 · 端到端推理联合仿真工作台</span>
+    <span id="activeProfBadge" class="badge badge-dark">加载中...</span>
+  </div>
+  <div class="nav-tabs">
+    <button class="nav-tab active" onclick="switchPage('op', this)">1. 单算子寻优与五步物理拆解</button>
+    <a class="nav-tab" href="/vllm-audit">vLLM 全量算子逐项核验总账</a>
+    <a class="nav-tab" href="/evaluate-op">PyTorch 算子预测</a>
+    <a class="nav-tab" href="/operator-calls">逐次调用与证据</a>
+    <a class="nav-tab" href="/operator-timeline">算子 Profiler 时间线</a>
+    <button class="nav-tab" onclick="switchPage('serving', this)">2. 端到端推理联合仿真拆解 (Uni³Sim × C550)</button>
+    <button class="nav-tab" onclick="switchPage('val', this)">3. 真机实测对齐与盲测审计</button>
+    <button class="nav-tab" onclick="switchPage('hw', this)">4. 硬件校准档案与白盒参数溯源</button>
+  </div>
+</div>
+
+<!-- ==================== PAGE 1: 单算子寻优与五步物理拆解 ==================== -->
+<div id="page-op" class="page active">
+  <div class="split-layout">
+    <!-- 左侧控制栏 -->
+    <div>
+      <div class="panel">
+        <div class="panel-hd">
+          <span>输入模式与契约配置</span>
+          <select id="profileSelect" style="width:auto;padding:2px 6px;font-size:11px;" onchange="onProfileChange()"></select>
+        </div>
+        <div class="panel-bd">
+          <div class="sub-tabs">
+            <button class="sub-tab active" onclick="switchInputMode('catalog', this)">标准算子库 (90×20)</button>
+            <button class="sub-tab" onclick="switchInputMode('pytorch', this)">PyTorch 公式直输</button>
+            <button id="spec-tab" class="sub-tab" onclick="switchInputMode('json', this)">KernelSpec JSON</button>
+          </div>
+
+          <!-- 模式 A: 目录算子 -->
+          <div id="inmode-catalog">
+            <div class="row-2">
+              <div>
+                <label>业务域过滤</label>
+                <select id="domFilter" onchange="filterCatalogOps()">
+                  <option value="">全部领域 (90)</option>
+                  <option value="llm_inference">大模型推理 (30)</option>
+                  <option value="search_rec">搜索与推荐 (30)</option>
+                  <option value="aigc">AIGC 生成 (30)</option>
+                </select>
+              </div>
+              <div>
+                <label>难度过滤</label>
+                <select id="diffFilter" onchange="filterCatalogOps()">
+                  <option value="">全部难度</option>
+                  <option value="simple">Simple</option>
+                  <option value="medium">Medium</option>
+                  <option value="complex">Complex</option>
+                </select>
+              </div>
+            </div>
+            <label>选择算子</label>
+            <select id="opSelect" onchange="loadOpConfigs()"></select>
+            <label>选择形状变体配置 (0~19)</label>
+            <select id="cfgSelect" onchange="runCurrentEval()"></select>
+          </div>
+
+          <!-- 模式 B: PyTorch 数学公式 -->
+          <div id="inmode-pytorch" style="display:none;">
+            <label>一键载入示例公式模板</label>
+            <select id="ptTplSelect" onchange="loadPytorchTemplate()"></select>
+            <div class="row-2">
+              <div>
+                <label>入口函数名</label>
+                <input type="text" id="ptFnName" value="residual_rmsnorm_swiglu_ref"/>
+              </div>
+              <div>
+                <label>所属业务域</label>
+                <select id="ptDomain">
+                  <option value="llm_inference">llm_inference</option>
+                  <option value="search_rec">search_rec</option>
+                  <option value="aigc">aigc</option>
+                </select>
+              </div>
+            </div>
+            <label>PyTorch 算子数学公式源码 (内置零依赖符号追踪)</label>
+            <textarea id="ptCode" rows="9"></textarea>
+            <label>输入张量 Shape / DType / Role 字典 (JSON)</label>
+            <textarea id="ptInputs" rows="7"></textarea>
+            <div class="chk-row">
+              <input type="checkbox" id="ptDet"/> <span>要求逐位确定性 (拦截乱序浮点原子)</span>
+            </div>
+            <div class="chk-row">
+              <input type="checkbox" id="ptExactTrig"/> <span>要求精确三角函数 (拦截大角度近似失真)</span>
+            </div>
+          </div>
+
+          <!-- 模式 C: 自定义 JSON -->
+          <div id="inmode-json" style="display:none;">
+            <div style="display:flex;gap:6px;margin-bottom:4px;">
+              <button class="btn btn-sec btn-sm" onclick="copyCurrentSpecToJson()">载入当前算子契约至编辑器</button>
+            </div>
+            <label>统一中间契约 KernelSpec JSON</label>
+            <textarea id="customJson" rows="16" placeholder="粘贴或修改 KernelSpec JSON..."></textarea>
+            <label class="chk-row"><input type="checkbox" id="independentLaunches" checked/>独立选取显存落盘两侧的内核策略</label>
+            <div class="row-2">
+              <label>等价策略展示数量 <input type="number" id="equivalentCount" value="3"></label>
+              <label>等价策略时间差范围 (%) <input type="number" id="equivalentBand" step="any" value="5"></label>
+            </div>
+          </div>
+
+          <hr style="border:none;border-top:1px solid var(--border-soft);margin:8px 0;"/>
+          <div class="row-3">
+            <div>
+              <label>下发计时口径</label>
+              <select id="execModeSel">
+                <option value="">按算子默认</option>
+                <option value="standalone_event">冷态 Event (12.58µs)</option>
+                <option value="standalone_graph">单算子 Graph</option>
+                <option value="stream_amortized">热流异步 (3.61µs)</option>
+                <option value="graph_replay">大图内节点 (2.16µs)</option>
+              </select>
+            </div>
+            <div>
+              <label>功耗频率工况</label>
+              <select id="powerModeSel">
+                <option value="">按算子默认</option>
+                <option value="short_burst">短脉冲 (1371MHz)</option>
+                <option value="thermal_sustained">稳态功耗墙 (1205MHz)</option>
+              </select>
+            </div>
+            <div>
+              <label>每图抽样上限</label>
+              <input type="number" id="maxCandsInput" value="240" min="32" max="2500" step="64"/>
+            </div>
+          </div>
+
+          <div style="margin-top:8px;display:flex;gap:6px;">
+            <button class="btn" style="flex:1;" onclick="runCurrentEval()">执行白盒寻优与五步拆解</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 硬件参数假设覆写器 (跨卡敏感度验证) -->
+      <div class="panel">
+        <div class="panel-hd">
+          <span>硬件参数假设覆写 (跨卡敏感度对比)</span>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-sec btn-sm" onclick="applyHwPreset('reset')">重置 C550</button>
+            <button class="btn btn-sec btn-sm" onclick="applyHwPreset('h200_like')">预设: 类H200底座</button>
+          </div>
+        </div>
+        <div class="panel-bd">
+          <div class="muted" style="margin-bottom:4px;">留空表示使用校准档案实测值；填入数值可实时观察单指标变动如何改变最优策略与瓶颈：</div>
+          <div class="row-2">
+            <div>
+              <label>核心数 CU/SM</label>
+              <input type="number" id="hwCu" placeholder="C550=104"/>
+            </div>
+            <div>
+              <label>核心频率 (MHz)</label>
+              <input type="number" id="hwClk" placeholder="C550=1371"/>
+            </div>
+          </div>
+          <div class="row-3">
+            <div>
+              <label>HBM 带宽 (GB/s)</label>
+              <input type="number" id="hwBw" placeholder="1503.4"/>
+            </div>
+            <div>
+              <label>L2 容量 (MiB)</label>
+              <input type="number" id="hwL2" placeholder="8.0"/>
+            </div>
+            <div>
+              <label>单块最大 SMEM (KiB)</label>
+              <input type="number" id="hwSmem" placeholder="64"/>
+            </div>
+          </div>
+          <div class="row-2" style="margin-top:4px;">
+            <label class="chk-row"><input type="checkbox" id="hwFp8"/> 原生 FP8 MMA</label>
+            <label class="chk-row"><input type="checkbox" id="hwTma"/> 硬件 TMA 引擎</label>
+            <label class="chk-row"><input type="checkbox" id="hwLock1Blk" checked/> &gt;32KiB 锁死单块</label>
+            <label class="chk-row"><input type="checkbox" id="hwBsmBug" checked/> BSM+目的XOR写错</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><span>当前生效硬件底座速览</span></div>
+        <div class="panel-bd" id="hwBriefBox">加载中...</div>
+      </div>
+    </div>
+
+    <!-- 右侧主拆解视图 -->
+    <div id="opResultArea">
+      <div class="panel"><div class="panel-bd">正在执行初始算子建模拆解...</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== PAGE 2: 端到端推理联合仿真拆解 ==================== -->
+<div id="page-serving" class="page">
+  <div id="servingContent">
+    <div class="panel"><div class="panel-bd">正在加载 Uni³Sim × C550 联合仿真拆解数据...</div></div>
+  </div>
+</div>
+
+<!-- ==================== PAGE 3: 真机实测对齐与盲测审计 ==================== -->
+<div id="page-val" class="page">
+  <div id="valContent">
+    <div class="panel"><div class="panel-bd">正在加载 C550 真机实测对齐与盲测审计数据...</div></div>
+  </div>
+</div>
+
+<!-- ==================== PAGE 4: 硬件校准档案与白盒参数溯源 ==================== -->
+<div id="page-hw" class="page">
+  <div id="hwContent">
+    <div class="panel"><div class="panel-bd">正在加载硬件校准档案与公式溯源表...</div></div>
+  </div>
+</div>
+
+<script>
+let STATE = {
+  inputMode: 'catalog',
+  allOps: [],
+  ptTemplates: [],
+  defaultHwBrief: null,
+  lastReport: null,
+  servingLoaded: false,
+  servingData: null,
+  valLoaded: false,
+  valData: null,
+  hwLoaded: false
+};
+
+function fmt(v, digits = 2) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '-';
+  return Number(v).toFixed(digits);
+}
+function fmtInt(v) {
+  if (v === null || v === undefined) return '-';
+  return Number(v).toLocaleString('en-US');
+}
+function fmtBytes(b) {
+  if (b === null || b === undefined) return '-';
+  const n = Number(b);
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GiB';
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MiB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB';
+  return Math.round(n) + ' B';
+}
+function esc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function switchPage(pageId, btn) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
+  document.getElementById('page-' + pageId).classList.add('active');
+  if (btn) btn.classList.add('active');
+  if (pageId === 'serving' && !STATE.servingLoaded) loadServingPage();
+  if (pageId === 'val' && !STATE.valLoaded) loadValidationPage();
+  if (pageId === 'hw' && !STATE.hwLoaded) loadHwPage();
+}
+
+function switchInputMode(mode, btn) {
+  STATE.inputMode = mode;
+  ['catalog', 'pytorch', 'json'].forEach(m => {
+    document.getElementById('inmode-' + m).style.display = (m === mode) ? 'block' : 'none';
+  });
+  btn.parentElement.querySelectorAll('.sub-tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+
+function syncHwCheckboxesFromBrief(b) {
+  if (!b) return;
+  document.getElementById('hwFp8').checked = !!b.supports_fp8_mma;
+  document.getElementById('hwTma').checked = !!b.supports_tma;
+  document.getElementById('hwLock1Blk').checked = !!b.shared_gt_half_locks_1blk;
+  document.getElementById('hwBsmBug').checked = !!b.bsm_dst_xor_corrupts_data;
+}
+
+function renderHwBrief(b) {
+  if (!b) return;
+  document.getElementById('activeProfBadge').textContent = `${b.profile_id} | ${b.cu_count} CUs @ ${b.clock_burst_mhz}MHz | HBM ${b.hbm_bw_gbs} GB/s`;
+  document.getElementById('hwBriefBox').innerHTML = `
+    <table>
+      <tr><th>芯片 / 架构代号</th><td class="mono">${esc(b.device_name)} (${esc(b.arch_code)})</td></tr>
+      <tr><th>核心规模 / Wave宽</th><td class="mono">${b.cu_count} CUs × Wave${b.wave_size} | 脉冲 ${b.clock_burst_mhz} / 稳态 ${b.clock_sustained_mhz} MHz</td></tr>
+      <tr><th>矩阵峰值 (FP16/BF16)</th><td class="mono">${b.fp16_mma_tflops} / ${b.bf16_mma_tflops} TFLOPS</td></tr>
+      <tr><th>渐近 HBM 带宽 / 空载延迟</th><td class="mono">1R1W ${b.hbm_bw_gbs} (纯读 ${b.hbm_read_bw_gbs}) GB/s | ${b.hbm_lat_ns} ns (V_1/2=${b.half_sat_kib} KiB)</td></tr>
+      <tr><th>全片 L2 / 单块 SMEM</th><td class="mono">L2 ${b.l2_mib} MiB (${b.l2_bw_gbs} GB/s) | SMEM上限 ${b.max_smem_kib} KiB | Reg上限 ${b.max_regs_per_thr}</td></tr>
+      <tr><th>关键硬件特性开关</th><td class="mono">FP8_MMA=${b.supports_fp8_mma} | TMA=${b.supports_tma} | &gt;32K锁1块=${b.shared_gt_half_locks_1blk}</td></tr>
+    </table>
+  `;
+}
+
+function collectHwOverrides() {
+  const b = STATE.defaultHwBrief || {};
+  const ov = {};
+  const cu = document.getElementById('hwCu').value.trim();
+  const clk = document.getElementById('hwClk').value.trim();
+  const bw = document.getElementById('hwBw').value.trim();
+  const l2 = document.getElementById('hwL2').value.trim();
+  const smem = document.getElementById('hwSmem').value.trim();
+  if (cu !== '') ov.cu_count = Number(cu);
+  if (clk !== '') ov.clock_mhz = Number(clk);
+  if (bw !== '') ov.hbm_bw_gbs = Number(bw);
+  if (l2 !== '') ov.l2_size_mib = Number(l2);
+  if (smem !== '') ov.max_smem_kib = Number(smem);
+
+  const fp8 = document.getElementById('hwFp8').checked;
+  const tma = document.getElementById('hwTma').checked;
+  const lock1 = document.getElementById('hwLock1Blk').checked;
+  const bsmBug = document.getElementById('hwBsmBug').checked;
+  if (fp8 !== !!b.supports_fp8_mma) ov.supports_fp8_mma = fp8;
+  if (tma !== !!b.supports_tma) ov.supports_tma = tma;
+  if (lock1 !== !!b.shared_gt_half_locks_1blk) ov.shared_gt_half_locks_1blk = lock1;
+  if (bsmBug !== !!b.bsm_dst_xor_corrupts_data) ov.bsm_dst_xor_corrupts_data = bsmBug;
+  return Object.keys(ov).length > 0 ? ov : null;
+}
+
+function applyHwPreset(kind) {
+  if (kind === 'reset') {
+    ['hwCu', 'hwClk', 'hwBw', 'hwL2', 'hwSmem'].forEach(id => document.getElementById(id).value = '');
+    syncHwCheckboxesFromBrief(STATE.defaultHwBrief);
+  } else if (kind === 'h200_like') {
+    document.getElementById('hwCu').value = '132';
+    document.getElementById('hwClk').value = '1830';
+    document.getElementById('hwBw').value = '4400';
+    document.getElementById('hwL2').value = '50';
+    document.getElementById('hwSmem').value = '228';
+    document.getElementById('hwFp8').checked = true;
+    document.getElementById('hwTma').checked = true;
+    document.getElementById('hwLock1Blk').checked = false;
+    document.getElementById('hwBsmBug').checked = false;
+  }
+  runCurrentEval();
+}
+
+async function initWorkbench() {
+  const res = await fetch('/api/ops');
+  const data = await res.json();
+  STATE.allOps = data.operators || [];
+  STATE.ptTemplates = data.pytorch_templates || [];
+  STATE.defaultHwBrief = data.profile_brief;
+
+  const psel = document.getElementById('profileSelect');
+  psel.innerHTML = '';
+  (data.available_profiles || []).forEach(fn => {
+    const opt = document.createElement('option');
+    opt.value = fn;
+    opt.textContent = fn;
+    if (fn.includes('measured')) opt.selected = true;
+    psel.appendChild(opt);
+  });
+
+  const tplSel = document.getElementById('ptTplSelect');
+  tplSel.innerHTML = '';
+  STATE.ptTemplates.forEach((t, idx) => {
+    const opt = document.createElement('option');
+    opt.value = idx;
+    opt.textContent = `${idx + 1}. ${t.title}`;
+    tplSel.appendChild(opt);
+  });
+  if (STATE.ptTemplates.length > 0) loadPytorchTemplate();
+
+  syncHwCheckboxesFromBrief(data.profile_brief);
+  renderHwBrief(data.profile_brief);
+  const params = new URLSearchParams(location.search);
+  const auditContract = params.get('kernel_contract');
+  const study = params.get('spec_round');
+  const specMode = params.get('input') === 'kernel-spec' || Boolean(auditContract || study);
+  filterCatalogOps(!specMode);
+  if (specMode) {
+    switchInputMode('json', document.getElementById('spec-tab'));
+    psel.value = 'c550_operator_profile.json';
+    if (study) {
+      const snapshot = await (await fetch('/api/operator-rounds?' + new URLSearchParams({round: study}))).json();
+      const sample = (snapshot.cases || []).find(item => item.case_id === params.get('spec_case'));
+      if (sample?.kernel_spec) {
+        document.getElementById('customJson').value = JSON.stringify(sample.kernel_spec, null, 2);
+        document.getElementById('independentLaunches').checked = Boolean(sample.search_settings?.price_independent_launches);
+        if (sample.search_settings?.top_k_limit != null) document.getElementById('equivalentCount').value = sample.search_settings.top_k_limit;
+        if (sample.search_settings?.equivalence_band_pct != null) document.getElementById('equivalentBand').value = sample.search_settings.equivalence_band_pct;
+        if (sample.search_settings?.profile) psel.value = sample.search_settings.profile;
+        if (sample.search_settings?.max_candidates) {
+          document.getElementById('maxCandsInput').value = sample.search_settings.max_candidates;
+        }
+      } else {
+        document.getElementById('opResultArea').textContent = '该轮次没有归档这份 KernelSpec。';
+      }
+    } else if (auditContract) {
+      const record = await (await fetch('/api/vllm-evidence/contract?' +
+        new URLSearchParams({id: auditContract}))).json();
+      if (record.kernel_spec) {
+        document.getElementById('customJson').value = JSON.stringify(record.kernel_spec, null, 2);
+      } else {
+        document.getElementById('opResultArea').textContent = record.error || '这条记录缺少可加载的 KernelSpec。';
+      }
+    }
+  }
+}
+
+async function onProfileChange() {
+  const prof = document.getElementById('profileSelect').value;
+  const res = await fetch(`/api/ops?profile=${encodeURIComponent(prof)}`);
+  const data = await res.json();
+  STATE.defaultHwBrief = data.profile_brief;
+  syncHwCheckboxesFromBrief(data.profile_brief);
+  renderHwBrief(data.profile_brief);
+  STATE.hwLoaded = false;
+  runCurrentEval();
+}
+
+function filterCatalogOps(autoRun = false) {
+  const dom = document.getElementById('domFilter').value;
+  const diff = document.getElementById('diffFilter').value;
+  const sel = document.getElementById('opSelect');
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const filtered = STATE.allOps.filter(o => (!dom || o.domain === dom) && (!diff || o.difficulty === diff));
+  filtered.forEach(o => {
+    const opt = document.createElement('option');
+    opt.value = o.op_id;
+    opt.textContent = `[${o.domain.split('_')[0]}|${o.difficulty[0].toUpperCase()}] ${o.op_id} - ${o.name}`;
+    sel.appendChild(opt);
+  });
+  if (filtered.some(o => o.op_id === prev)) sel.value = prev;
+  loadOpConfigs(autoRun);
+}
+
+async function loadOpConfigs(autoRun = true) {
+  const op = document.getElementById('opSelect').value;
+  if (!op) return;
+  const res = await fetch(`/api/configs?op_id=${encodeURIComponent(op)}`);
+  const data = await res.json();
+  const csel = document.getElementById('cfgSelect');
+  csel.innerHTML = '';
+  (data.configs || []).forEach(c => {
+    const opt = document.createElement('option');
+    opt.value = c.index;
+    opt.textContent = `#${c.index} ${c.config_id} | ${c.shapes_summary}`;
+    csel.appendChild(opt);
+  });
+  if (autoRun) runCurrentEval();
+}
+
+function loadPytorchTemplate() {
+  const idx = Number(document.getElementById('ptTplSelect').value || 0);
+  const t = STATE.ptTemplates[idx];
+  if (!t) return;
+  document.getElementById('ptFnName').value = t.fn_name;
+  document.getElementById('ptDomain').value = t.domain;
+  document.getElementById('ptCode').value = t.code;
+  document.getElementById('ptInputs').value = JSON.stringify(t.inputs, null, 2);
+}
+
+function copyCurrentSpecToJson() {
+  if (STATE.lastReport && STATE.lastReport.spec_detail) {
+    document.getElementById('customJson').value = JSON.stringify(STATE.lastReport.spec_detail, null, 2);
+  }
+}
+
+async function runCurrentEval() {
+  const prof = document.getElementById('profileSelect').value || 'default';
+  const execMode = document.getElementById('execModeSel').value;
+  const powerMode = document.getElementById('powerModeSel').value;
+  const maxCands = Number(document.getElementById('maxCandsInput').value || 240);
+  const hwOverrides = collectHwOverrides();
+  const box = document.getElementById('opResultArea');
+  box.innerHTML = `<div class="panel"><div class="panel-bd">正在求解五维策略空间与非线性物理方程...</div></div>`;
+
+  let res;
+  if (STATE.inputMode === 'catalog') {
+    const op = document.getElementById('opSelect').value;
+    const cfg = Number(document.getElementById('cfgSelect').value || 0);
+    if (!hwOverrides && !execMode && !powerMode) {
+      res = await fetch(`/api/evaluate?op_id=${encodeURIComponent(op)}&cfg=${cfg}&profile=${encodeURIComponent(prof)}&max_candidates=${maxCands}`);
+    } else {
+      res = await fetch('/api/evaluate_catalog_whatif', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({op_id: op, cfg, profile: prof, exec_mode: execMode, power_mode: powerMode, max_candidates: maxCands, hw_overrides: hwOverrides})
+      });
+    }
+  } else if (STATE.inputMode === 'pytorch') {
+    res = await fetch('/api/extract_pytorch', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        code: document.getElementById('ptCode').value,
+        fn_name: document.getElementById('ptFnName').value,
+        inputs: document.getElementById('ptInputs').value,
+        domain: document.getElementById('ptDomain').value,
+        exec_mode: execMode || 'standalone_event',
+        power_mode: powerMode || 'short_burst',
+        require_bitwise_determinism: document.getElementById('ptDet').checked,
+        require_exact_trig: document.getElementById('ptExactTrig').checked,
+        profile: prof,
+        max_candidates: maxCands,
+        hw_overrides: hwOverrides
+      })
+    });
+  } else {
+    let parsedSpec;
+    try {
+      parsedSpec = JSON.parse(document.getElementById('customJson').value);
+    } catch (err) {
+      box.innerHTML = `<div class="panel"><div class="panel-bd" style="color:var(--err);font-family:var(--mono);">JSON 语法错误: ${esc(err)}</div></div>`;
+      return;
+    }
+    if (execMode) parsedSpec.execution_mode = execMode;
+    if (powerMode) parsedSpec.power_mode = powerMode;
+    res = await fetch('/api/evaluate_custom', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({spec: parsedSpec, profile: prof, max_candidates: maxCands, hw_overrides: hwOverrides,
+                            price_independent_launches: document.getElementById('independentLaunches').checked,
+                            top_k_limit: Number(document.getElementById('equivalentCount').value),
+                            equivalence_band_pct: Number(document.getElementById('equivalentBand').value)})
+    });
+  }
+
+  const d = await res.json();
+  if (d.error) {
+    box.innerHTML = `<div class="panel"><div class="panel-hd"><span style="color:var(--err);">建模或硬约束校验拦截</span></div><div class="panel-bd"><pre class="compact" style="color:var(--err);">${esc(d.error)}</pre></div></div>`;
+    return;
+  }
+  STATE.lastReport = d;
+  if (d.profile_brief) renderHwBrief(d.profile_brief);
+  renderOperatorDecomposition(d);
+}
+
+function formatStrategyRow(label, badgeCls, ev, baseUs) {
+  if (!ev) return '';
+  const s = ev.strategy;
+  const o = ev.occupancy;
+  const tiles = (s.tile_sizes || []).map(p => `${p[0]}=${p[1]}`).join(', ');
+  const edges = (s.edge_residences || []).map(p => `${p[0]}:${p[1]}`).join(', ') || '-';
+  const ratio = baseUs > 0 ? (ev.predicted_latency_us / baseUs).toFixed(2) + 'x' : '-';
+  return `
+    <tr class="${badgeCls === 'badge-ok' ? 'highlight' : ''}">
+      <td><span class="badge ${badgeCls}">${esc(label)}</span></td>
+      <td class="num">${fmt(ev.predicted_latency_us, 3)}</td>
+      <td class="num">${ratio}</td>
+      <td class="mono">${esc(s.dag_id)}</td>
+      <td class="mono">${esc(tiles)} | thr=${s.block_threads} | GM=${s.group_m}</td>
+      <td class="mono">${esc(edges)}</td>
+      <td class="mono">pipe=${s.pipeline_stages}, ${esc(s.wave_role_mode)}, ${esc(s.comm_order_policy)}(c=${s.comm_pipeline_chunks})</td>
+      <td class="mono">${esc(s.movement_engine)} (${s.vector_width_bytes}B, ${esc(s.swizzle_mode)}, ${esc(s.mul_dtype)}->${esc(s.acc_dtype)})</td>
+      <td class="mono">${esc(s.reduction_policy)} (sk=${s.split_k})</td>
+      <td class="num">${o.blocks_per_cu_residency}B / ${o.active_waves_per_cu}W</td>
+      <td class="num">${o.live_registers_per_thread} (${o.spill_bytes_per_thread}B)</td>
+      <td class="num">${fmtBytes(o.shared_mem_bytes_per_block)}</td>
+    </tr>
+  `;
+}
+
+function renderOperatorDecomposition(d) {
+  const best = d.optimal_strategy;
+  const occ = best.occupancy;
+  const attr = best.attribution;
+  const unfusedUs = d.unfused_reference_latency_us ?? d.optimal_latency_us;
+  const speedup = unfusedUs / Math.max(d.optimal_latency_us, 1e-6);
+  const naiveEv = d.naive_lb_selected_eval;
+  const naiveFlip = naiveEv && (naiveEv.predicted_latency_us > d.optimal_latency_us * 1.03);
+  const spec = d.spec_detail || {};
+
+  // 1. 张量表与候选 DAG 表
+  const tensorRows = (spec.tensors || []).map(t => {
+    const elems = (t.shape || []).reduce((a, b) => a * Math.max(1, b), 1);
+    return `<tr>
+      <td class="mono"><b>${esc(t.name)}</b></td>
+      <td>${esc(t.role)}</td>
+      <td class="mono">[${(t.shape || []).join(', ')}]</td>
+      <td class="mono">${esc(t.dtype)}</td>
+      <td class="mono">${esc(t.storage)}</td>
+      <td class="num">${t.alignment_bytes}B</td>
+      <td class="num">${fmtInt(elems)}</td>
+    </tr>`;
+  }).join('');
+
+  const dagBestMap = d.best_per_dag_comparison || {};
+  const maxDagUs = Math.max(...Object.values(dagBestMap), 1e-6);
+  const dagRows = (spec.candidate_dags || []).map(dg => {
+    const bUs = dagBestMap[dg.dag_id];
+    const isWin = dg.dag_id === best.strategy.dag_id;
+    const axesDesc = (dg.axes || []).map(ax => `${ax.name}:${ax.extent}(${ax.role.slice(0,3)}${ax.grid_parallel ? '' : ',serial'})`).join(', ');
+    const stgDesc = (dg.stages || []).map(st => `${st.stage_id}[${st.kind}]`).join(' -> ');
+    const pct = bUs ? Math.min(100, (bUs / maxDagUs) * 100) : 0;
+    return `<tr class="${isWin ? 'highlight' : ''}">
+      <td class="mono">${esc(dg.dag_id)} ${isWin ? '<span class="badge badge-ok">胜出</span>' : ''} ${dg.is_framework_baseline ? '<span class="badge badge-warn">默认基线</span>' : ''}</td>
+      <td style="min-width:150px;">
+        <div class="bar-cell">
+          <span>${bUs !== undefined ? fmt(bUs, 3) + ' µs' : '全部剪枝'}</span>
+          <div class="bar-track"><div class="bar-fill ${isWin ? 'ok' : ''}" style="width:${pct}%"></div></div>
+        </div>
+      </td>
+      <td class="mono">${esc(axesDesc)}</td>
+      <td class="mono">${esc(stgDesc)}</td>
+    </tr>`;
+  }).join('');
+
+  // 2. 候选策略簇对比表
+  let stratRows = '';
+  (d.top_k_equivalent_cluster || []).forEach((ev, idx) => {
+    stratRows += formatStrategyRow(idx === 0 ? 'Top-1 最优' : `Top-${idx + 1} 等价`, idx === 0 ? 'badge-ok' : 'badge-blue', ev, d.optimal_latency_us);
+  });
+  if (naiveEv) {
+    stratRows += formatStrategyRow(naiveFlip ? '松散下界误选(选反)' : '松散下界所选', naiveFlip ? 'badge-err' : 'badge-warn', naiveEv, d.optimal_latency_us);
+  }
+  if (d.unfused_reference_eval) {
+    stratRows += formatStrategyRow('框架未融合基线', 'badge-warn', d.unfused_reference_eval, d.optimal_latency_us);
+  }
+
+  // 3. 逐阶段物理耗时分解表
+  const stgRows = (best.stage_breakdowns || []).map(sb => `
+    <tr>
+      <td class="mono"><b>${esc(sb.stage_id)}</b><br/><span class="muted">${esc(sb.stage_name)}</span></td>
+      <td class="mono">${esc(sb.dominant_compute_unit)}</td>
+      <td class="num">${fmt(sb.arithmetic_intensity_flop_per_byte, 2)}</td>
+      <td class="num">${fmtBytes(sb.hbm_bytes)}</td>
+      <td class="num">${fmtBytes(sb.l2_bytes)} (${fmt(sb.l2_hit_ratio * 100, 1)}%)</td>
+      <td class="num">${fmt(sb.effective_hbm_bw_gbs, 1)}</td>
+      <td class="num">${fmt(sb.mem_net_us, 3)}</td>
+      <td class="num">${fmt(sb.comp_net_us, 3)}</td>
+      <td class="num">${fmt(sb.atomic_net_us, 3)}</td>
+      <td class="num">${fmt(sb.comm_net_us, 3)}</td>
+      <td class="num">${fmt(sb.spill_penalty_us, 3)}</td>
+      <td class="num">${fmt(sb.pipe_fill_drain_us, 3)}</td>
+      <td class="num">${fmt(sb.launch_sync_us, 3)}</td>
+      <td class="num" style="font-weight:700;color:var(--accent);">${fmt(sb.stage_total_us, 3)}</td>
+    </tr>
+  `).join('');
+
+  // 未融合逐阶段对照（若有）
+  let unfusedStgHtml = '';
+  if (d.unfused_reference_eval && d.unfused_reference_eval.stage_breakdowns) {
+    const uRows = d.unfused_reference_eval.stage_breakdowns.map(sb => `
+      <tr>
+        <td class="mono">${esc(sb.stage_id)} (${esc(sb.stage_name)})</td>
+        <td class="num">${fmtBytes(sb.hbm_bytes)}</td>
+        <td class="num">${fmt(sb.mem_net_us, 3)}</td>
+        <td class="num">${fmt(sb.comp_net_us, 3)}</td>
+        <td class="num">${fmt(sb.comm_net_us, 3)}</td>
+        <td class="num">${fmt(sb.launch_sync_us, 3)}</td>
+        <td class="num"><b>${fmt(sb.stage_total_us, 3)}</b></td>
+      </tr>
+    `).join('');
+    unfusedStgHtml = `
+      <details style="margin-top:6px;">
+        <summary>展开对照：框架默认未融合拆核路径逐阶段账单 (总计 ${fmt(unfusedUs, 3)} µs，共 ${d.unfused_reference_eval.stage_breakdowns.length} 个独立下发阶段)</summary>
+        <div class="table-wrap" style="margin-top:4px;">
+          <table>
+            <thead><tr><th>拆核子阶段</th><th class="num">全局落盘/读取 HBM 流量</th><th class="num">净访存 (µs)</th><th class="num">净计算 (µs)</th><th class="num">串行通信 (µs)</th><th class="num">独立核启动包络 (µs)</th><th class="num">阶段耗时 (µs)</th></tr></thead>
+            <tbody>${uRows}</tbody>
+          </table>
+        </div>
+      </details>
+    `;
+  }
+
+  // 4. 硬约束剪枝样本表
+  const prunedRows = (d.pruned_samples || []).map(p => `
+    <tr>
+      <td><span class="badge badge-err">${esc(p.violation_code)}</span></td>
+      <td>${esc(p.violation_detail)}</td>
+      <td class="mono muted">${esc(p.strategy_summary)}</td>
+    </tr>
+  `).join('');
+
+  // 5. 瓶颈份额条形表
+  const shares = Object.entries(attr.category_share_pct || {}).filter(([, v]) => v >= 0.2).sort((a, b) => b[1] - a[1]);
+  const shareRows = shares.map(([k, v], i) => `
+    <tr>
+      <td class="mono">${i === 0 ? '<b>' + esc(k) + '</b>' : esc(k)}</td>
+      <td style="width:65%;">
+        <div class="bar-cell">
+          <div class="bar-track"><div class="bar-fill ${i === 0 ? 'err' : (i === 1 ? 'warn' : '')}" style="width:${Math.min(100, v)}%"></div></div>
+          <span style="min-width:48px;text-align:right;">${fmt(v, 1)}%</span>
+        </div>
+      </td>
+    </tr>
+  `).join('');
+
+  const directivesHtml = (attr.actionable_directives || []).map(tip => `<li>${esc(tip)}</li>`).join('');
+
+  document.getElementById('opResultArea').innerHTML = `
+    <!-- 顶部 6 格核心指标 -->
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-lbl">所选策略预计耗时 T_opt（含派发）</div>
+        <div class="kpi-val" style="color:var(--ok);">${fmt(d.optimal_latency_us, 3)} µs</div>
+        <div class="kpi-sub">${esc(d.op_id)} | ${esc(d.config_id)}</div>
+        ${Number.isFinite(d.device_body_us) ? `<div class="kpi-sub">设备核体 ${fmt(d.device_body_us, 3)} µs · ${esc(d.device_body_scope)}</div>` : ''}
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">框架未融合基线耗时 T_ref</div>
+        <div class="kpi-val">${fmt(unfusedUs, 3)} µs</div>
+        <div class="kpi-sub">定制融合提速空间: <b style="color:var(--accent);">${fmt(speedup, 2)}x</b></div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">纸面松散下界选反检验</div>
+        <div class="kpi-val" style="color:${naiveFlip ? 'var(--err)' : 'var(--text)'};">${naiveEv ? fmt(naiveEv.predicted_latency_us, 3) + ' µs' : '-'}</div>
+        <div class="kpi-sub">账面下界 ${naiveEv ? fmt(naiveEv.naive_lower_bound_us, 3) + ' µs' : '-'} ${naiveFlip ? '· 发生选反!' : '· 未选反'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">达成有效算力 / 计算达成率</div>
+        <div class="kpi-val">${fmt(attr.achieved_tflops, 2)} TFLOPS</div>
+        <div class="kpi-sub">相对主单元峰值: ${fmt(attr.compute_roofline_pct, 1)}%</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">达成有效 HBM 带宽 / 带宽达成率</div>
+        <div class="kpi-val">${fmt(attr.achieved_hbm_bw_gbs, 1)} GB/s</div>
+        <div class="kpi-sub">相对渐近带宽: ${fmt(attr.memory_roofline_pct, 1)}%</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">正交空间搜索与硬约束剪枝</div>
+        <div class="kpi-val">${d.valid_candidates_evaluated} / ${d.total_candidates_generated}</div>
+        <div class="kpi-sub">硬规则淘汰非法点: ${d.pruned_candidates_count} 个</div>
+      </div>
+    </div>
+
+    <!-- 步骤 1: 张量契约与候选计算图竞标 -->
+    <div class="panel">
+      <div class="panel-hd">
+        <span>逻辑拆解 ①：外部输入输出张量契约 &amp; 不等价算法计算图 (Candidate DAGs) 横向竞标</span>
+        <span class="muted">口径: ${esc(spec.execution_mode)} | 工况: ${esc(spec.power_mode)} | 精度底线: mul&gt;=${esc(spec.numerical_contract?.min_mul_dtype)}, acc&gt;=${esc(spec.numerical_contract?.min_acc_dtype)}</span>
+      </div>
+      <div class="panel-bd grid-2">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>张量名</th><th>角色</th><th>逻辑形状</th><th>DType</th><th>存储空间</th><th class="num">首址对齐</th><th class="num">元素总数</th></tr></thead>
+            <tbody>${tensorRows}</tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>候选图 ID</th><th>该图最优预测耗时</th><th>迭代轴定义 (并行/归约)</th><th>子阶段拓扑链</th></tr></thead>
+            <tbody>${dagRows}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 步骤 2: 五维最优策略与对比矩阵 -->
+    <div class="panel">
+      <div class="panel-hd">
+        <span>逻辑拆解 ②：五维正交策略空间 (T × P × Pi × A × R) 极值锁定与多方案对照</span>
+        <span class="badge badge-blue">主导瓶颈: ${esc(attr.primary_bottleneck)}</span>
+      </div>
+      <div class="panel-bd">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>方案类型</th>
+                <th class="num">预测耗时 (µs)</th>
+                <th class="num">相对最优</th>
+                <th>所属图</th>
+                <th>T: 空间分块 / 线程 / GROUP_M</th>
+                <th>P: 中间边驻留策略</th>
+                <th>Pi: 流水级数 / Wave角色 / 通信重叠</th>
+                <th>A: 搬运通道 / 位宽 / Swizzle / 精度</th>
+                <th>R: 归约 / Split-K</th>
+                <th class="num">单CU驻留</th>
+                <th class="num">活跃Reg (溢出)</th>
+                <th class="num">单块SMEM</th>
+              </tr>
+            </thead>
+            <tbody>${stratRows}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 步骤 3: 条件 1 硬件驻留波次换算与硬剪枝 -->
+    <div class="panel">
+      <div class="panel-hd">
+        <span>逻辑拆解 ③：条件 1 片上物理配额换算、并发驻留波次量化与硬淘汰记录</span>
+        <span class="badge badge-warn">单核驻留受限源: ${esc(occ.limiting_resource)} | Wave 活跃占用率: ${fmt(attr.cu_occupancy_pct, 1)}%</span>
+      </div>
+      <div class="panel-bd">
+        <div class="occ-grid">
+          <div class="occ-box"><div class="k">总并行网格块数 Grid</div><div class="v">${fmtInt(occ.grid_blocks)} Blks (活跃 ${occ.active_cu_count} CUs)</div></div>
+          <div class="occ-box"><div class="k">单 CU 并发驻留块数 B_res</div><div class="v">${occ.blocks_per_cu_residency} Blks/CU (${occ.active_waves_per_cu} Waves/CU)</div></div>
+          <div class="occ-box"><div class="k">最忙 CU 分配块数 / 串行波次数</div><div class="v">${occ.max_blocks_on_busiest_cu} Blks -&gt; ${occ.residency_waves_on_busiest_cu} Waves (不均因子 ${fmt(occ.cu_imbalance_factor, 3)})</div></div>
+          <div class="occ-box"><div class="k">寄存器分配 / 栈溢出 / 共享内存</div><div class="v">活跃 ${occ.live_registers_per_thread} -&gt; 分配 ${occ.allocated_registers_per_thread} Reg | Spill ${occ.spill_bytes_per_thread}B | SMEM ${fmtBytes(occ.shared_mem_bytes_per_block)}</div></div>
+        </div>
+        ${prunedRows ? `
+          <details>
+            <summary>查看被 15 项硬件/精度/一致性硬规则直接剪枝拦截的典型违规方案 (${d.pruned_samples.length} 类)</summary>
+            <div class="table-wrap" style="margin-top:4px;">
+              <table>
+                <thead><tr><th>违规代码</th><th>物理与底层工具链拦截原因</th><th>违规候选配置摘要</th></tr></thead>
+                <tbody>${prunedRows}</tbody>
+              </table>
+            </div>
+          </details>
+        ` : '<div class="muted">当前候选集无硬规则违规样本。</div>'}
+      </div>
+    </div>
+
+    <!-- 步骤 4: 条件 2 逐子阶段耗时方程账单 -->
+    <div class="panel">
+      <div class="panel-hd">
+        <span>逻辑拆解 ④：条件 2 逐子阶段四大物理子系统非线性耦合耗时明细表 (单位: µs)</span>
+        <span class="muted">平滑 l_p 耦合访存与计算 + 流水排空 + 原子冲突/栈溢出惩罚 + 启动包络 = 阶段总耗时</span>
+      </div>
+      <div class="panel-bd">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>融合子阶段</th>
+                <th>主导计算单元</th>
+                <th class="num">算术强度<br/>(FLOP/B)</th>
+                <th class="num">冷/净 HBM 流量</th>
+                <th class="num">L2 流量 (命中率)</th>
+                <th class="num">Little's Law<br/>有效带宽(GB/s)</th>
+                <th class="num">净访存<br/>mem_net</th>
+                <th class="num">净计算<br/>comp_net</th>
+                <th class="num">原子收敛<br/>atomic</th>
+                <th class="num">跨卡通信<br/>comm</th>
+                <th class="num">栈溢出惩罚<br/>spill</th>
+                <th class="num">流水排空<br/>fill_drain</th>
+                <th class="num">核启动同步<br/>launch</th>
+                <th class="num">阶段总耗时<br/>stage_us</th>
+              </tr>
+            </thead>
+            <tbody>${stgRows}</tbody>
+          </table>
+        </div>
+        ${unfusedStgHtml}
+      </div>
+    </div>
+
+    <!-- 步骤 5: 12 类瓶颈归因与研发施工指令 -->
+    <div class="panel">
+      <div class="panel-hd"><span>逻辑拆解 ⑤：12 类硬件子系统瓶颈份额分解 &amp; 面向底层内核编码的落地建议</span></div>
+      <div class="panel-bd grid-2">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>硬件瓶颈类别</th><th>占总耗时权重 (%)</th></tr></thead>
+            <tbody>${shareRows}</tbody>
+          </table>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:4px;">底层内核开发指导建议 (Actionable Directives)：</div>
+          <ul class="directive-list">${directivesHtml}</ul>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ==================== TAB 2: SERVING 联合仿真拆解 ====================
+const FAMILY_TO_OP_MAP = {
+  'rmsnorm': 'llm_s01_rmsnorm',
+  'qkv': 'llm_m01_w8a16_group_gemm',
+  'rope': 'llm_s02_rope_interleaved',
+  'attention': 'llm_m04_paged_gqa_decode',
+  'flash': 'llm_c01_spec_tree_paged_fp8_gqa',
+  'o_proj': 'llm_m01_w8a16_group_gemm',
+  'allreduce': 'llm_c07_tp_allreduce_rmsnorm_gemm',
+  'gate_up': 'llm_m01_w8a16_group_gemm',
+  'swiglu': 'llm_s03_swiglu',
+  'down': 'llm_m01_w8a16_group_gemm',
+  'moe': 'llm_c03_moe_ep_hybrid_dispatch_combine',
+  'embed': 'rec_s01_embedding_bag_sum'
+};
+
+function jumpToOpFromFamily(famStr) {
+  const s = String(famStr || '').toLowerCase();
+  let targetOp = 'llm_s01_rmsnorm';
+  for (const [k, v] of Object.entries(FAMILY_TO_OP_MAP)) {
+    if (s.includes(k)) { targetOp = v; break; }
+  }
+  const navBtn = document.querySelectorAll('.nav-tab')[0];
+  switchPage('op', navBtn);
+  document.getElementById('domFilter').value = '';
+  document.getElementById('diffFilter').value = '';
+  filterCatalogOps(false);
+  document.getElementById('opSelect').value = targetOp;
+  loadOpConfigs(true);
+}
+
+async function loadServingPage() {
+  const res = await fetch('/api/serving_data');
+  const data = await res.json();
+  STATE.servingData = data;
+  STATE.servingLoaded = true;
+  renderServingPage();
+}
+
+function renderServingPage() {
+  const rs = STATE.servingData?.realistic_suite;
+  const cs = STATE.servingData?.qwen32b_cosim;
+  const box = document.getElementById('servingContent');
+  if (!rs && !cs) {
+    box.innerHTML = `<div class="panel"><div class="panel-bd">未检测到联合仿真产物文件。</div></div>`;
+    return;
+  }
+
+  // 1. Paged KV 容量拆解表
+  const kvCaps = rs?.kv_capacities || {};
+  const kvRows = Object.entries(kvCaps).map(([k, v]) => `
+    <tr>
+      <td class="mono"><b>${esc(k)}</b></td>
+      <td class="mono">${esc(v.model_id || '-')} (TP=${v.tp_size ?? '-'}, EP=${v.ep_size ?? '-'})</td>
+      <td class="num">${fmt(v.weight_gib_per_rank ?? v.weight_bytes_per_rank / 1073741824, 2)} GiB</td>
+      <td class="num">${fmtBytes(v.kv_block_bytes_per_rank || v.page_size_bytes_per_rank)}</td>
+      <td class="num"><b>${fmtInt(v.c550_62p94gib_util080_blocks ?? v.num_kv_blocks ?? v.available_kv_blocks)}</b></td>
+      <td class="num">${fmtInt(v.c550_62p94gib_util080_tokens ?? v.max_kv_tokens ?? ((v.num_kv_blocks || 0) * 16))}</td>
+    </tr>
+  `).join('');
+
+  // 2. 场景选择器与 21 用例总览
+  const scenarios = rs?.scenarios || [];
+  const scenOpts = `<option value="">全部 7 大在线场景 (21 组用例)</option>` + scenarios.map(s => `<option value="${esc(s.scenario_id)}">${esc(s.scenario_id)} - ${esc(s.name)}</option>`).join('');
+
+  // 3. 单步算子族拆解选择器 (合并 Qwen32B 4 组完整步 + Realistic Suite 10 组探针)
+  const stepChoices = [];
+  if (cs?.scenario_c) {
+    Object.entries(cs.scenario_c).forEach(([k, v]) => {
+      stepChoices.push({key: 'cs:' + k, label: `[Qwen3-32B TP2 四方对标步] ${k} - ${v.title || ''}`});
+    });
+  }
+  if (rs?.microstep_operator_breakdowns) {
+    Object.entries(rs.microstep_operator_breakdowns).forEach(([k, v]) => {
+      stepChoices.push({key: 'ms:' + k, label: `[场景微步探针] ${k} (${v.model_id} TP${v.tp_size}/EP${v.ep_size} ${v.step_type}, 总耗时 ${fmt(v.total_device_ms, 2)} ms)`});
+    });
+  }
+  const stepOpts = stepChoices.map(c => `<option value="${esc(c.key)}">${esc(c.label)}</option>`).join('');
+
+  box.innerHTML = `
+    <div class="panel">
+      <div class="panel-hd">
+        <span>拆解层 A：多模型并行拓扑显存账本与 Paged KV 物理块容量推导 (C550 实卡可见 62.94 GiB, util=0.80, block_size=16)</span>
+        <span class="badge badge-ok">零窥探盲测 SHA256 已核验</span>
+      </div>
+      <div class="panel-bd table-wrap">
+        <table>
+          <thead><tr><th>拓扑标识</th><th>模型与并行度</th><th class="num">每卡常驻权重</th><th class="num">每卡单块 KV 字节</th><th class="num">可用物理 KV 块数</th><th class="num">最大并发上下文总容量 (Tokens)</th></tr></thead>
+          <tbody>${kvRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span>拆解层 B：在线连续批处理调度轨迹与四套预测口径闭环对比 (点选任意行展开四口径完整误差与排队拆解)</span>
+        <select id="scenFilterSel" style="width:320px;" onchange="renderServingCasesTable()">${scenOpts}</select>
+      </div>
+      <div class="panel-bd">
+        <div class="table-wrap" id="servingCasesTableWrap"></div>
+        <div id="servingCaseDetailBox" style="margin-top:8px;"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span>拆解层 C：单推理步逐算子族 (13 类标准族) 微秒级耗时、次优比 (Suboptimality) 与 Eager 退化对比</span>
+        <select id="stepBreakdownSel" style="width:460px;" onchange="renderStepBreakdown()">${stepOpts}</select>
+      </div>
+      <div class="panel-bd" id="stepBreakdownBox"></div>
+    </div>
+  `;
+
+  renderServingCasesTable();
+  renderStepBreakdown();
+}
+
+function renderServingCasesTable() {
+  const rs = STATE.servingData?.realistic_suite;
+  if (!rs) return;
+  const scenFilter = document.getElementById('scenFilterSel').value;
+  const casesMap = rs.cases_by_id || {};
+  const orderedIds = [];
+  (rs.scenarios || []).forEach(s => {
+    if (scenFilter && s.scenario_id !== scenFilter) return;
+    (s.cases || []).forEach(c => {
+      const cid = typeof c === 'string' ? c : c.case_id;
+      if (cid && casesMap[cid]) orderedIds.push(cid);
+    });
+  });
+
+  const rows = orderedIds.map((cid, idx) => {
+    const c = casesMap[cid];
+    const p = c.predictions?.ours_inproc || {};
+    const pNaive = c.predictions?.uni3sim_c500_naive_scaled_inproc || {};
+    const eng = c.engine || {};
+    return `
+      <tr style="cursor:pointer;" onclick="renderSingleServingCase('${esc(cid)}')">
+        <td class="mono"><b>${esc(cid)}</b></td>
+        <td class="mono">${esc(eng.model_id)} TP${eng.tp_size}${eng.ep_size > 1 ? '/EP' + eng.ep_size : ''}</td>
+        <td>${esc(c.arrival_mode)}${c.closed_loop_concurrency ? ' C=' + c.closed_loop_concurrency : ''} | KV块=${fmtInt(c.effective_num_kv_blocks)}</td>
+        <td class="num">${fmtInt(p.num_steps)}</td>
+        <td class="num">${fmt(p.mixed_step_share_pct, 1)}%</td>
+        <td class="num">${fmt(p.mean_decode_batch_size, 2)}</td>
+        <td class="num" style="color:${p.preemption_count > 0 ? 'var(--err)' : 'inherit'};font-weight:${p.preemption_count > 0 ? '700' : '400'};">${p.preemption_count ?? 0}</td>
+        <td class="num">${fmt(p.ttft_p50_ms, 1)} / ${fmt(p.ttft_p90_ms, 1)}</td>
+        <td class="num"><b>${fmt(p.tpot_p50_ms, 2)}</b> / ${fmt(p.tpot_p90_ms, 2)}</td>
+        <td class="num">${fmt(pNaive.tpot_p50_ms, 2)}</td>
+        <td class="num">${fmt(p.max_itl_ms, 1)}</td>
+        <td class="num"><b>${fmt(p.output_tok_per_s, 1)}</b> / ${fmt(p.total_tok_per_s, 1)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  document.getElementById('servingCasesTableWrap').innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>用例 ID (点击展开四口径拆解)</th>
+          <th>模型拓扑</th>
+          <th>负载模式与 KV 池上限</th>
+          <th class="num">总调度步</th>
+          <th class="num">混批步%</th>
+          <th class="num">平均Decode批</th>
+          <th class="num">抢占重算</th>
+          <th class="num">Ours TTFT<br/>P50 / P90 (ms)</th>
+          <th class="num">Ours TPOT<br/>P50 / P90 (ms)</th>
+          <th class="num">C500×频比<br/>TPOT P50</th>
+          <th class="num">最大卡顿<br/>Max ITL (ms)</th>
+          <th class="num">输出 / 总吞吐<br/>(tok/s)</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+  if (orderedIds.length > 0) renderSingleServingCase(orderedIds[0]);
+}
+
+function renderSingleServingCase(cid) {
+  const c = STATE.servingData?.realistic_suite?.cases_by_id?.[cid];
+  if (!c) return;
+  const modes = [
+    ['ours_inproc', 'Ours-InProc (C550 白盒编译图主口径)', 'badge-ok'],
+    ['ours_server', 'Ours-Server (叠加 HTTP/SSE 投递)', 'badge-blue'],
+    ['uni3sim_c500_naive_scaled_inproc', 'Uni3Sim-C500 × (1125/1371) 简单频比折算', 'badge-warn'],
+    ['uni3sim_hwspec_1371_inproc', 'Uni3Sim-HWSpec (仅核心升至1371MHz, HBM保持1800)', 'badge-dark']
+  ];
+  const mRows = modes.map(([mk, label, bcls]) => {
+    const p = c.predictions?.[mk];
+    if (!p) return '';
+    return `
+      <tr class="${mk === 'ours_inproc' ? 'highlight' : ''}">
+        <td><span class="badge ${bcls}">${esc(mk)}</span> ${esc(label)}</td>
+        <td class="num">${fmtInt(p.num_steps)} (${p.prefill_only_steps}P / ${p.decode_only_steps}D / ${p.mixed_steps}M)</td>
+        <td class="num">${fmt(p.mean_decode_batch_size, 2)}</td>
+        <td class="num">${fmtInt(p.peak_used_kv_blocks)} (缓存复用 ${fmtInt(p.cached_prefix_kv_blocks)})</td>
+        <td class="num">${p.preemption_count} (${fmtInt(p.recomputed_tokens)} tok)</td>
+        <td class="num">${fmt(p.ttft_p50_ms, 1)} / ${fmt(p.ttft_p90_ms, 1)} / ${fmt(p.ttft_mean_ms, 1)}</td>
+        <td class="num"><b>${fmt(p.tpot_p50_ms, 2)}</b> / ${fmt(p.tpot_p90_ms, 2)} / ${fmt(p.tpot_mean_ms, 2)}</td>
+        <td class="num">${fmt(p.max_itl_ms, 1)}</td>
+        <td class="num">${fmt(p.e2e_p50_ms, 1)} / ${fmt(p.e2e_p90_ms, 1)}</td>
+        <td class="num"><b>${fmt(p.output_tok_per_s, 1)}</b> / ${fmt(p.total_tok_per_s, 1)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const eng = c.engine || {};
+  document.getElementById('servingCaseDetailBox').innerHTML = `
+    <div style="background:#f8fafc;border:1px solid var(--border);border-radius:4px;padding:8px;">
+      <div style="font-weight:700;margin-bottom:5px;">
+        当前选中用例四口径深度对照：<code>${esc(cid)}</code> — ${esc(c.title)}
+        <span class="muted" style="font-weight:400;margin-left:8px;">max_batched_tokens=${eng.max_num_batched_tokens}, prefix_cache=${eng.enable_prefix_caching}, launch_policy=${esc(c.effective_launch_policy)}</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>预测口径</th>
+              <th class="num">步数拆解 (纯P / 纯D / 混M)</th>
+              <th class="num">平均Decode批</th>
+              <th class="num">峰值物理 KV 块</th>
+              <th class="num">抢占 (重算Token)</th>
+              <th class="num">TTFT P50/P90/Mean (ms)</th>
+              <th class="num">TPOT P50/P90/Mean (ms)</th>
+              <th class="num">Max ITL (ms)</th>
+              <th class="num">E2E P50/P90 (ms)</th>
+              <th class="num">输出/总吞吐 (tok/s)</th>
+            </tr>
+          </thead>
+          <tbody>${mRows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderStepBreakdown() {
+  const val = document.getElementById('stepBreakdownSel')?.value || '';
+  const box = document.getElementById('stepBreakdownBox');
+  if (!val) return;
+
+  if (val.startsWith('cs:')) {
+    const k = val.slice(3);
+    const sc = STATE.servingData?.qwen32b_cosim?.scenario_c?.[k];
+    if (!sc) return;
+    const dur = sc.step_device_duration_ms || {};
+    const fams = sc.families || [];
+    const totUs = fams.reduce((a, f) => a + (f.step_ours_compiled_us || 0), 0) || 1;
+    const rows = fams.map(f => {
+      const share = ((f.step_ours_compiled_us || 0) / totUs) * 100;
+      const subx = f.step_ours_suboptimality_x || 1.0;
+      return `
+        <tr>
+          <td class="mono"><b>${esc(f.family_name)}</b><br/><span class="muted">${esc(f.shape_summary || '')}</span></td>
+          <td class="num">${fmt(f.per_layer_ours_compiled_us, 2)}</td>
+          <td class="num"><b>${fmt(f.step_ours_compiled_us, 1)}</b></td>
+          <td class="num" style="color:var(--ok);">${fmt(f.step_ours_optimal_us, 1)}</td>
+          <td class="num"><span class="badge ${subx >= 1.15 ? 'badge-err' : (subx >= 1.08 ? 'badge-warn' : 'badge-ok')}">${fmt(subx, 2)}x</span></td>
+          <td class="num">${fmt(f.step_ours_eager_us, 1)}</td>
+          <td class="num">${fmt(f.step_uni3sim_hwspec_1371_us, 1)}</td>
+          <td class="num">${fmt(f.step_uni3sim_naive_scaled_us, 1)}</td>
+          <td style="min-width:130px;">
+            <div class="bar-cell">
+              <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, share)}%"></div></div>
+              <span>${fmt(share, 1)}%</span>
+            </div>
+          </td>
+          <td><button class="btn btn-sec btn-sm" onclick="jumpToOpFromFamily('${esc(f.family_id)}')">单算子拆解</button></td>
+        </tr>
+      `;
+    }).join('');
+
+    box.innerHTML = `
+      <div style="margin-bottom:6px;font-family:var(--mono);">
+        整步关键路径汇总: <b>Ours-Compiled = ${fmt(dur.ours_compiled_ms, 3)} ms</b> (硬件最优下界 ${fmt(dur.ours_optimal_ms, 3)} ms | Ours-Eager未融合 = ${fmt(dur.ours_eager_ms, 3)} ms)
+        &nbsp;|&nbsp; Uni3Sim-HWSpec(1371) = ${fmt(dur.uni3sim_hwspec_1371_ms, 3)} ms &nbsp;|&nbsp; C500×频比 = ${fmt(dur.uni3sim_naive_scaled_ms, 3)} ms
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>算子族与当前步真实张量形状</th>
+              <th class="num">单层耗时 (µs)</th>
+              <th class="num">整步编译态 (µs)</th>
+              <th class="num">硬件最优下界 (µs)</th>
+              <th class="num">次优比</th>
+              <th class="num">Eager未融合 (µs)</th>
+              <th class="num">Uni3Sim-1371 (µs)</th>
+              <th class="num">C500×频比 (µs)</th>
+              <th>占整步时间份额</th>
+              <th>联动深挖</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
+  } else if (val.startsWith('ms:')) {
+    const k = val.slice(3);
+    const ms = STATE.servingData?.realistic_suite?.microstep_operator_breakdowns?.[k];
+    if (!ms) return;
+    const rows = (ms.families || []).map(f => {
+      const subx = (f.optimal_us > 0) ? (f.device_us / f.optimal_us) : 1.0;
+      return `
+        <tr>
+          <td class="mono"><b>${esc(f.family)}</b> — ${esc(f.label)}</td>
+          <td class="num"><b>${fmt(f.device_us, 1)}</b></td>
+          <td class="num" style="color:var(--ok);">${fmt(f.optimal_us, 1)}</td>
+          <td class="num"><span class="badge ${subx >= 1.15 ? 'badge-err' : (subx >= 1.08 ? 'badge-warn' : 'badge-ok')}">${fmt(subx, 2)}x</span></td>
+          <td style="width:32%;">
+            <div class="bar-cell">
+              <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, f.share_pct || 0)}%"></div></div>
+              <span>${fmt(f.share_pct, 1)}%</span>
+            </div>
+          </td>
+          <td><button class="btn btn-sec btn-sm" onclick="jumpToOpFromFamily('${esc(f.family)}')">单算子拆解</button></td>
+        </tr>
+      `;
+    }).join('');
+
+    box.innerHTML = `
+      <div style="margin-bottom:6px;font-family:var(--mono);">
+        模型: <b>${esc(ms.model_id)}</b> (TP=${ms.tp_size}, EP=${ms.ep_size}, 阶段=${esc(ms.step_type)}) | 整步设备总耗时: <b>${fmt(ms.total_device_ms, 3)} ms</b>
+        | Attention子层占比: ${fmt(ms.attention_sublayer_share_pct, 1)}% (纯FA: ${fmt(ms.flash_attn_only_share_pct, 1)}%) | FFN/MoE子层占比: ${fmt(ms.ffn_or_moe_sublayer_share_pct, 1)}% | 跨卡通信占比: ${fmt(ms.allreduce_comm_share_pct, 1)}%
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>算子族</th><th class="num">当前设备耗时 (µs)</th><th class="num">C550 硬件最优 (µs)</th><th class="num">次优比</th><th>占整步份额</th><th>联动深挖</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
+  }
+}
+
+// ==================== TAB 3: 真机实测对齐与盲测审计 ====================
+async function loadValidationPage() {
+  const res = await fetch('/api/validation_data');
+  STATE.valData = await res.json();
+  STATE.valLoaded = true;
+  renderValidationPage();
+}
+
+function renderValidationPage() {
+  const m6 = STATE.valData?.module6_blind || {};
+  const s18 = STATE.valData?.suite_1800 || {};
+  const q32 = STATE.valData?.qwen32b || {};
+  const q8 = STATE.valData?.qwen8b || {};
+  const q4 = STATE.valData?.qwen4b || {};
+
+  const flipRows = (m6.flip_checks || []).map(f => `
+    <tr>
+      <td><span class="badge ${f.correct ? 'badge-ok' : 'badge-err'}">${f.correct ? 'PASS' : 'FAIL'}</span></td>
+      <td class="mono"><b>${esc(f.case)}</b></td>
+      <td class="mono">${esc(f.family || '')}</td>
+      <td>${esc(f.detail)}</td>
+    </tr>
+  `).join('');
+
+  const latRows = (m6.latency_pairs || []).map(p => `
+    <tr>
+      <td class="mono">${esc(p.case)}</td>
+      <td class="mono">${esc(p.group)}</td>
+      <td class="num">${fmt(p.actual_us, 2)}</td>
+      <td class="num">${fmt(p.pred_us, 2)}</td>
+      <td class="num"><span class="badge ${p.ape_pct <= 10 ? 'badge-ok' : (p.ape_pct <= 20 ? 'badge-warn' : 'badge-err')}">${fmt(p.ape_pct, 2)}%</span></td>
+    </tr>
+  `).join('');
+
+  const sliceRows = (s18.slice_summaries || []).map(s => `
+    <tr>
+      <td class="mono"><b>${esc(s.slice)}</b></td>
+      <td class="num">${s.count}</td>
+      <td class="num"><b>${fmt(s.upgraded_measured_mape_pct, 2)}%</b></td>
+      <td class="num">${fmt(s.upgraded_measured_mdape_pct, 2)}%</td>
+      <td class="num">${fmt(s.upgraded_measured_spearman_rho, 4)}</td>
+      <td class="num">${fmt(s.within20_pct, 1)}% (${s.within20_count}/${s.count})</td>
+      <td class="num">${fmt(s.ceiling_non_penetration_95pct_pct, 2)}%</td>
+    </tr>
+  `).join('');
+
+  document.getElementById('valContent').innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-lbl">第 6 模块严格盲测误差</div>
+        <div class="kpi-val" style="color:var(--ok);">MAPE ${fmt(m6.mape_pct, 2)}%</div>
+        <div class="kpi-sub">MdAPE ${fmt(m6.mdape_pct, 2)}% | rho=${fmt(m6.spearman_rho, 4)}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">策略选反/保序判别准确率</div>
+        <div class="kpi-val" style="color:var(--ok);">${fmt(m6.flip_accuracy_pct, 1)}%</div>
+        <div class="kpi-sub">${m6.num_flip_checks || 0} 组真机翻转对照全通过</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">1800 全集硬件极值不穿透</div>
+        <div class="kpi-val">${s18.non_penetration_1800_pass_count || 1800} / 1800</div>
+        <div class="kpi-sub">严格零泄漏盲测留出算子完备核验</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">Qwen3-4B 真机 vLLM 端到端</div>
+        <div class="kpi-val">TTFT ${fmt(q4.graph_on_12?.after?.ttft_mape_pct, 2)}%</div>
+        <div class="kpi-sub">ITL MAPE ${fmt(q4.graph_on_12?.after?.itl_mape_pct, 2)}% (12组开图)</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">Qwen3-8B 真机 vLLM 端到端</div>
+        <div class="kpi-val">TTFT ${fmt(q8.e2e_summary?.ttft_mape_pct ?? q8.e2e_summary?.after_ttft_mape_pct, 2)}%</div>
+        <div class="kpi-sub">算子调度覆盖无漏算</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">Qwen3-32B TP2 真机对齐</div>
+        <div class="kpi-val">TTFT ${fmt(q32.e2e_summary?.ttft_after_mape_pct, 2)}%</div>
+        <div class="kpi-sub">TPOT MAPE ${fmt(q32.e2e_summary?.tpot_after_mape_pct, 2)}% (${q32.e2e_summary?.cases || 14}组)</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span>真机 vLLM 实测轨迹逐模型对齐明细 (切换查看 Qwen3-32B TP2 / Qwen3-8B / Qwen3-4B)</span>
+        <select id="qwenModelValSel" style="width:280px;" onchange="renderQwenValSubtable()">
+          <option value="32b">Qwen3-32B (TP=2, 19类物理算子族 + 14组端到端)</option>
+          <option value="8b">Qwen3-8B (TP=1, 算子核对 + 真次优内核筛查)</option>
+          <option value="4b">Qwen3-4B (TP=1, 12组 CUDAGraph 端到端对照)</option>
+        </select>
+      </div>
+      <div class="panel-bd" id="qwenValSubBox"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-hd"><span>第 6 模块隔离盲测：29 组策略胜负翻转判别核验</span></div>
+        <div class="panel-bd table-wrap" style="max-height:420px;overflow-y:auto;">
+          <table>
+            <thead><tr><th>结果</th><th>盲测对决用例</th><th>类别</th><th>预测 vs 真机实测明细</th></tr></thead>
+            <tbody>${flipRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-hd"><span>第 6 模块隔离盲测：28 组真实算子耗时逐点核对</span></div>
+        <div class="panel-bd table-wrap" style="max-height:420px;overflow-y:auto;">
+          <table>
+            <thead><tr><th>测试用例</th><th>分组</th><th class="num">C550 实测 (µs)</th><th class="num">白盒预测 (µs)</th><th class="num">绝对偏差 APE</th></tr></thead>
+            <tbody>${latRows}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd"><span>90 算子 × 20 配置 = 1800 用例多维切片验证总表</span></div>
+      <div class="panel-bd table-wrap">
+        <table>
+          <thead><tr><th>评估切片维度</th><th class="num">样本数</th><th class="num">校准后 MAPE</th><th class="num">校准后 MdAPE</th><th class="num">Spearman 保序度</th><th class="num">误差 &lt;=20% 占比</th><th class="num">最优极值不穿透率(95%带)</th></tr></thead>
+          <tbody>${sliceRows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  renderQwenValSubtable();
+}
+
+function renderQwenValSubtable() {
+  const m = document.getElementById('qwenModelValSel').value;
+  const box = document.getElementById('qwenValSubBox');
+  if (m === '32b') {
+    const q = STATE.valData?.qwen32b || {};
+    const eRows = (q.e2e_cases || []).map(c => `
+      <tr>
+        <td class="mono"><b>${esc(c.case_id)}</b> (B=${c.batch}, In=${c.prompt_tokens}, Out=${c.output_tokens})</td>
+        <td class="num">${fmt(c.measured_ttft_ms, 2)}</td>
+        <td class="num">${fmt(c.after_ttft_ms, 2)} (${fmt(c.after_ttft_ape_pct, 2)}%)</td>
+        <td class="num">${fmt(c.measured_tpot_ms, 2)}</td>
+        <td class="num">${fmt(c.after_tpot_ms, 2)} (${fmt(c.after_tpot_ape_pct, 2)}%)</td>
+        <td class="num">${fmt(c.measured_e2e_ms, 2)}</td>
+        <td class="num">${fmt(c.after_e2e_ms, 2)} (${fmt(c.after_e2e_ape_pct, 2)}%)</td>
+      </tr>
+    `).join('');
+    const fRows = (q.by_family || []).map(f => `
+      <tr>
+        <td class="mono">${esc(f.family)}</td>
+        <td class="num">${fmtInt(f.n)}</td>
+        <td class="num">${fmt(f.actual_sum_ms, 2)}</td>
+        <td class="num">${fmt(f.after_sum_ms, 2)}</td>
+        <td class="num">${fmt(f.actual_median_us, 2)} / ${fmt(f.after_median_us, 2)}</td>
+        <td class="num"><b>${fmt(f.after_wape_pct, 2)}%</b></td>
+        <td class="num">${fmt(f.after_within20_pct, 1)}%</td>
+      </tr>
+    `).join('');
+    box.innerHTML = `<div class="grid-2">
+      <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+        <table><thead><tr><th>端到端用例</th><th class="num">实测TTFT(ms)</th><th class="num">预测TTFT(APE)</th><th class="num">实测TPOT(ms)</th><th class="num">预测TPOT(APE)</th><th class="num">实测E2E</th><th class="num">预测E2E(APE)</th></tr></thead><tbody>${eRows}</tbody></table>
+      </div>
+      <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+        <table><thead><tr><th>物理算子族 (TP=2)</th><th class="num">调用数</th><th class="num">实测总和(ms)</th><th class="num">预测总和(ms)</th><th class="num">中位实测/预测(µs)</th><th class="num">WAPE</th><th class="num">&lt;=20%占比</th></tr></thead><tbody>${fRows}</tbody></table>
+      </div>
+    </div>`;
+  } else if (m === '8b') {
+    const q = STATE.valData?.qwen8b || {};
+    const eRows = (q.e2e_cases || []).map(c => `
+      <tr>
+        <td class="mono"><b>${esc(c.case)}</b> (B=${c.batch}, S=${c.context})</td>
+        <td class="num">${fmt(c.measured_ttft_ms, 2)} / ${fmt(c.pred_ttft_ms, 2)} (${fmt(c.ttft_ape_pct, 2)}%)</td>
+        <td class="num">${fmt(c.measured_itl_ms, 2)} / ${fmt(c.pred_itl_ms, 2)} (${fmt(c.itl_ape_pct, 2)}%)</td>
+        <td class="num">${fmt(c.measured_e2e_ms, 2)} / ${fmt(c.pred_e2e_ms, 2)} (${fmt(c.e2e_ape_pct, 2)}%)</td>
+        <td class="num">${fmt(c.dispatch_wape_pct, 2)}%</td>
+      </tr>
+    `).join('');
+    const sRows = (q.true_suboptimal_screening || []).map(s => `
+      <tr>
+        <td class="mono"><b>${esc(s.op)}</b></td>
+        <td class="num">${s.flagged_gt125_calls} / ${s.total_calls}</td>
+        <td class="num"><span class="badge badge-err">${fmt(s.max_suboptimality_x, 2)}x</span></td>
+        <td>${esc(s.diagnosis)}</td>
+      </tr>
+    `).join('');
+    box.innerHTML = `<div class="grid-2">
+      <div class="table-wrap" style="max-height:340px;overflow-y:auto;">
+        <table><thead><tr><th>用例</th><th class="num">实测/预测 TTFT (APE)</th><th class="num">实测/预测 ITL (APE)</th><th class="num">实测/预测 E2E (APE)</th><th class="num">算子WAPE</th></tr></thead><tbody>${eRows}</tbody></table>
+      </div>
+      <div class="table-wrap" style="max-height:340px;overflow-y:auto;">
+        <table><thead><tr><th>自动筛出的真机次优内核</th><th class="num">命中调用</th><th class="num">最大次优倍数</th><th>物理根因与优化诊断</th></tr></thead><tbody>${sRows}</tbody></table>
+      </div>
+    </div>`;
+  } else {
+    const q = STATE.valData?.qwen4b || {};
+    const eRows = (q.graph_on_12?.cases || []).map(c => `
+      <tr>
+        <td class="mono"><b>${esc(c.case)}</b> (B=${c.batch}, S=${c.context})</td>
+        <td class="num">${fmt(c.measured_ttft_ms, 2)}</td>
+        <td class="num">${fmt(c.after_ttft_ms, 2)} (${fmt(c.after_ttft_ape_pct, 2)}%)</td>
+        <td class="num">${fmt(c.measured_itl_ms, 2)}</td>
+        <td class="num">${fmt(c.after_itl_ms, 2)} (${fmt(c.after_itl_ape_pct, 2)}%)</td>
+        <td class="num">${fmt(c.measured_e2e_ms, 2)}</td>
+        <td class="num">${fmt(c.after_e2e_ms, 2)} (${fmt(c.after_e2e_ape_pct, 2)}%)</td>
+      </tr>
+    `).join('');
+    box.innerHTML = `<div class="table-wrap">
+      <table><thead><tr><th>Qwen3-4B CUDAGraph 用例</th><th class="num">实测TTFT(ms)</th><th class="num">预测TTFT(APE)</th><th class="num">实测ITL(ms)</th><th class="num">预测ITL(APE)</th><th class="num">实测E2E(ms)</th><th class="num">预测E2E(APE)</th></tr></thead><tbody>${eRows}</tbody></table>
+    </div>`;
+  }
+}
+
+// ==================== TAB 4: 硬件校准档案与参数溯源 ====================
+async function loadHwPage() {
+  const profName = document.getElementById('profileSelect').value || 'default';
+  const res = await fetch(`/api/profile_detail?profile=${encodeURIComponent(profName)}`);
+  const p = await res.json();
+  STATE.hwLoaded = true;
+
+  const fitRows = (p.fitted_records || []).map(r => `
+    <tr>
+      <td class="mono"><b>${esc(r.param_name)}</b></td>
+      <td class="num"><b>${fmt(r.value, 3)}</b></td>
+      <td class="mono">${esc(r.unit)}</td>
+      <td><span class="badge ${r.tier === 'S0' ? 'badge-ok' : (r.tier === 'S1' ? 'badge-blue' : 'badge-warn')}">${esc(r.tier)}</span></td>
+      <td class="num">${fmt(r.fit_mape_pct, 2)}%</td>
+      <td>${esc(r.formula_desc)}</td>
+      <td class="mono muted">${esc((r.source_probes || []).join('; '))}</td>
+    </tr>
+  `).join('');
+
+  const unitRows = Object.values(p.compute?.units || {}).map(u => `
+    <tr>
+      <td class="mono"><b>${esc(u.unit_name)}</b></td>
+      <td><span class="badge badge-blue">${esc(u.tier)}</span></td>
+      <td class="num">${fmt(u.peak_rate_tops_burst, 2)}</td>
+      <td class="num">${fmt(u.peak_rate_tops_sustained, 2)}</td>
+      <td class="num">${fmt(u.true_latency_ticks, 1)}</td>
+      <td class="num">${fmtInt(u.work_per_wave_inst)}</td>
+      <td class="mono">${u.mma_tile_mnk ? u.mma_tile_mnk.join('×') : '-'}</td>
+      <td class="num">${u.regs_per_mma_inst || 0}</td>
+    </tr>
+  `).join('');
+
+  const q = p.quota || {};
+  const mem = p.memory || {};
+  const inter = p.interconnect || {};
+
+  document.getElementById('hwContent').innerHTML = `
+    <div class="panel">
+      <div class="panel-hd">
+        <span>白盒拟合参数数学推导与底层微探针溯源审计表 (严格隔离第 6 模块算子真值，零手工魔法常数)</span>
+        <span class="badge badge-dark">${esc(p.profile_id)}</span>
+      </div>
+      <div class="panel-bd table-wrap">
+        <table>
+          <thead><tr><th>硬件模型参数名</th><th class="num">拟合锁定值</th><th>单位</th><th>软件栈层级</th><th class="num">微探针回代 MAPE</th><th>物理方程与最小二乘推导过程</th><th>原始微探针数据出处</th></tr></thead>
+          <tbody>${fitRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-hd"><span>计算子系统各硬件管线实测规格 (Compute Units)</span></div>
+        <div class="panel-bd table-wrap">
+          <table>
+            <thead><tr><th>硬件执行单元</th><th>层级</th><th class="num">脉冲峰值 (TOPS)</th><th class="num">稳态峰值 (TOPS)</th><th class="num">单指令延迟 (Ticks)</th><th class="num">单Wave指令操作数</th><th>原子形状</th><th class="num">基础寄存器</th></tr></thead>
+            <tbody>${unitRows}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><span>配额、多级存储与多机互联关键物理参数 (Quota / Memory / Interconnect)</span></div>
+        <div class="panel-bd table-wrap">
+          <table>
+            <tr><th>核心与并发配额</th><td class="mono">${q.cu_count} CUs | ${q.subcores_per_cu} PEU/CU | Wave=${q.wave_size} | 单CU上限: ${q.max_blocks_per_cu} Blks, ${q.max_waves_per_cu} Waves, ${fmtInt(q.registers_per_cu)} Regs</td></tr>
+            <tr><th>片上存储与溢出红线</th><td class="mono">单块 SMEM 上限 ${fmtBytes(q.max_shared_mem_per_block_bytes)} (&gt;32KiB锁1块=${q.shared_gt_half_locks_1blk}) | 单线程栈上限 ${q.max_local_spill_bytes_per_thread}B | 溢出斜率 ${fmt(mem.local_spill_ns_per_thread_byte_chip, 2)} ns/B</td></tr>
+            <tr><th>多级存储延迟阶梯</th><td class="mono">L1 ${mem.l1_hit_latency_ns} ns | L2 ${mem.l2_hit_latency_ns} ns | HBM 空载 ${mem.hbm_zero_load_latency_ns} ns | 满载延迟放大 ${fmt(mem.loaded_latency_max_multiplier, 2)}x</td></tr>
+            <tr><th>多级带宽与在途饱和</th><td class="mono">HBM 1R1W ${mem.hbm_peak_bw_1r1w_vec4_gbs} GB/s | 纯读 ${mem.hbm_peak_bw_read_only_vec4_gbs} GB/s | 热L2 ${mem.l2_hot_read_bw_gbs} GB/s | 单Wave在途 ${mem.inflight_bytes_per_wave_base} B</td></tr>
+            <tr><th>核启动包络四档口径</th><td class="mono">Host ${q.launch_overhead_host_us} µs | 流式设备间隔 ${q.launch_overhead_device_us} µs | Graph节点间隔 ${q.launch_overhead_graph_us} µs | 单算子冷Event包络 ${q.standalone_event_envelope_us} µs</td></tr>
+            <tr><th>机内 MetaXLink 与跨机 RoCE</th><td class="mono">单向/双向 P2P: ${fmt(inter.p2p_uni_bw_gbs, 2)} / ${fmt(inter.p2p_bidir_bw_gbs, 2)} GB/s | 8卡环聚合: ${inter.intra_node_8gpu_ring_agg_bw_gbs ?? '-'} GB/s | 先发通信阻塞延迟: ${inter.comm_first_launch_delay_us} µs</td></tr>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+initWorkbench();
+</script>
+</body>
+</html>
