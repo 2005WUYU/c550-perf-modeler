@@ -86,6 +86,7 @@ class PerfModelingPlatform:
             wave_size=self.profile.quota.wave_size,
             available_units=self.profile.compute.units,
             shared_limit=self.profile.quota.max_shared_mem_per_block_bytes,
+            cu_count=self.profile.quota.cu_count,
             matrix_programs=(self.profile.compute.matrix_load_issue or {}).get("arithmetic_programs"),
         )
 

@@ -281,11 +281,16 @@ sequenceDiagram
 3. **子模块行数约束**：`perf_modeler/core/unfused_*.py` 每个文件不得超过 400 行，内部展开函数不得超过 250 行。
 4. **全仓库零禁用比喻词汇审计**：在所有源码、脚本与核心文档（含本指南）中严禁出现跨领域比喻或口语化禁用词。
 
-### 8.2 增量扩展标准操作路径
+### 8.2 增量扩展标准操作路径与跨代际架构泛化（C550 → C600）
 
+- **跨架构泛化原理（参数变，生成规则与物理方程骨架不变）**：
+  - 将同一算子求解看作以硬件档案 $H$（`HardwareProfile`）为参数的条件极值问题 $\hat{\sigma}(H) = \arg\min_{\sigma \in \Omega_{\text{valid}}(S, H)} \hat{T}(S, \sigma; H)$。`perf_modeler/core/` 核心求解器按 `profile.quota`、`profile.compute.units`、`profile.memory` 统一驱动，`strategy_generator.py`（按传入 `shared_limit` 与 `cu_count` 动态计算分段锚点与合法池上限）、`unfused_irregular.py`（读取 `cu_count` 与 `l2_cache_total_bytes`）及 `attribution.py`（按目标卡型生成阈值提示）均与具体硬件解耦。
+- **C600 (`xcore1600`) 现阶段适配与缺口标注**：
+  - 原始数据模块 [c600_raw_microprobes.py](../perf_modeler/calibration/c600_raw_microprobes.py) 与白盒拟合器 [c600_fitter.py](../perf_modeler/calibration/c600_fitter.py) 严格仅消费 `docs/02-C600.md` 第 0~5 模块实测数据，导出档案 [c600_xcore1600_profile.json](../profiles/c600_xcore1600_profile.json)，并通过 `UNSUPPORTED_INT8_MMA`、128 KiB Shared 寻优与 `FP16x2` 原生双倍矢量算力体现硬件代际差异。
+  - 所有尚未在实机补齐的 `P0 / P1 / P2` 参数（`register_alloc_granularity`、`local_spill_ns_per_thread_byte_chip`、`shared_gt_half_locks_1blk`、L2 `2 MiB` 复用扫描、满饱和带载延迟、原子 12 档桶阶梯、INT8 MMA 内置符号与 4/8 卡集合通信等）均在 `C600_RAW_MICROPROBES_M0_M5["calibration_gaps"]` 及生成档案的 `supplement["calibration_gaps"]` 中显式登记。后续真机补测到位后，直接更新对应字段并重新执行 `python3 -m perf_modeler calibrate --arch c600` 即可替换收敛。
+  - 第 6 模块隔离盲测由 [c600_module6_blind_validator.py](../perf_modeler/validation/c600_module6_blind_validator.py) 承担，可通过 `python3 -m perf_modeler blind-validate --arch c600` 独立校验策略翻转方向与耗时保序。
 - **新增算子前端模式提取**：在 `perf_modeler/extractor/` 新增单职责模式识别函数，在 [pytorch_extractor.py](../perf_modeler/extractor/pytorch_extractor.py) 注册生成额外 `AlgorithmicDAG`，并保证该算子不依赖任何硬编码 `op_id` 命名即可被通用物理引擎定价。
 - **新增物理机制子模型**：在 `perf_modeler/core/` 下编写纯函数或无状态服务模块，仅读取 [KernelSpec](../perf_modeler/schemas/kernel_schema.py)、[HardwareProfile](../perf_modeler/schemas/profile_schema.py) 与物理张量视图，在 [specialized_stage_services.py](../perf_modeler/core/specialized_stage_services.py) 或 [cost_estimator.py](../perf_modeler/core/cost_estimator.py) 中按计算图数学特征挂接。
-- **适配新 GPU 架构**：使用 `include/` + `probes/` 运行硬件微探针产出原始 JSON，在 `calibration/` 编写无偏拟合器导出 `HardwareProfile`（确保 100% 带有 `FittedParameterRecord`），无需改动 `core/` 核心方程即可驱动寻优。
 
 ### 8.3 已知待治理技术债清单
 

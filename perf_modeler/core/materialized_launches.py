@@ -210,6 +210,7 @@ def search_materialized_launches(spec, dag, full_points, profile, max_candidates
                     wave_size=profile.quota.wave_size,
                     available_units=profile.compute.units,
                     shared_limit=profile.quota.max_shared_mem_per_block_bytes,
+                    cu_count=profile.quota.cu_count,
                     matrix_programs=(profile.compute.matrix_load_issue or {}).get("arithmetic_programs"),
                 )
                 winner = None

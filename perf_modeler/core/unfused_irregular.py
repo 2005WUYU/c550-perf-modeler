@@ -54,8 +54,8 @@ def try_expand_indirect_gather_pool_stage(
         q_ext = ctx.axis_map[q_ax_n].extent
         q_tile = min(256, max(64, q_ext))
         ctx.ensure_axis_tile(q_ax_n, q_tile)
-        grid_load = min(1.0, math.ceil(q_ext / float(q_tile)) / 104.0)
-        base_voxel_steps = 112.0 if t_tbl.logical_bytes > 8388608 else 78.0
+        grid_load = min(1.0, math.ceil(q_ext / float(q_tile)) / float(max(1, ctx.cu_count)))
+        base_voxel_steps = 112.0 if t_tbl.logical_bytes > ctx.l2_cache_total_bytes else 78.0
         steps_per_voxel = base_voxel_steps * (1.0 + 0.45 * grid_load)
         st_nchw = StageNode(
             stage_id=f"{st.stage_id}__nchw_serial_interp",

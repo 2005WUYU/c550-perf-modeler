@@ -110,13 +110,15 @@ PY
 # 1. 运行全套单元测试（覆盖防数据泄漏审计、零算子硬编码检查、15 项硬约束、全 1800 例参考闭包形状校验与探针编译校验）
 python3 -m unittest discover -s perf_modeler/tests -v
 
-# 2. 从第 0~5 模块微探针及三节点补测/RoCE 微探针拟合生成 C550 校准档案，并打印 15 项参数白盒溯源审计表
+# 2. 从第 0~5 模块微探针及三节点补测/RoCE 微探针拟合生成 C550 / C600 校准档案，并打印参数白盒溯源与缺口审计表
 python3 -m perf_modeler calibrate
 python3 -m perf_modeler calibrate --supplement profiles/c550_supplement_probes_3nodes.json \
   --profile-out profiles/c550_measured_profile.json
+python3 -m perf_modeler calibrate --arch c600
 
 # 3. 在严格物理隔离的第 6 模块真实算子数据上执行盲测核验
 python3 -m perf_modeler blind-validate --profile profiles/c550_measured_profile.json
+python3 -m perf_modeler blind-validate --arch c600
 
 # 4. 浏览内置 90 个算子清单（可按 --domain {llm_inference,search_rec,aigc} 与 --difficulty {simple,medium,complex} 过滤）
 python3 -m perf_modeler list-ops

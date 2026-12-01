@@ -21,6 +21,7 @@ from .c550_harness.distributed_benchmark_runner import (
     merge_shard_reports,
     run_benchmark_harness,
 )
+from .calibration.c600_fitter import export_c600_calibration_artifacts
 from .calibration.fitter import export_c550_calibration_artifacts
 from .catalog.registry import (
     generate_operator_configs,
@@ -31,11 +32,32 @@ from .extractor import extract_kernel_spec, load_pytorch_function_from_file
 from .schemas.kernel_schema import KernelSpec
 from .schemas.profile_schema import HardwareProfile
 from .schemas.types import Difficulty, Domain
+from .validation.c600_module6_blind_validator import run_c600_module6_blind_validation
 from .validation.module6_blind_validator import run_module6_blind_validation
 from .webui import serve_workbench
 
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
+    arch = getattr(args, "arch", "c550")
+    if arch == "c600":
+        raw_out = args.raw_out or "profiles/c600_raw_microprobes_m0_m5.json"
+        profile_out = args.profile_out or "profiles/c600_xcore1600_profile.json"
+        prof = export_c600_calibration_artifacts(raw_out, profile_out)
+        print(f"[OK] 已生成 C600 原始微探针快照: {raw_out}")
+        print(f"[OK] 已生成 C600 校准档案: {profile_out} (profile_id={prof.profile_id})")
+        print("\n--- 拟合参数白盒溯源审计表 (严格限定第 0~5 模块与原生硬件微探针) ---")
+        for r in prof.fitted_records:
+            print(
+                f"  {r.param_name:42s} = {r.value:10.3f} {r.unit:13s} "
+                f"[{r.tier}] 回代MAPE={r.fit_mape_pct:5.2f}% | {r.formula_desc}"
+            )
+        gaps = (prof.supplement or {}).get("calibration_gaps", [])
+        print(f"\n--- 待真机补齐校准缺口 ({len(gaps)} 项，后续可在实机上逐项替换) ---")
+        for g in gaps:
+            print(f"  [{g['priority']}] {g['param_path']}: {g['derivation_basis']}")
+        return 0
+
+    raw_out = args.raw_out or "profiles/c550_raw_microprobes_m0_m5.json"
     if args.profile_out is None:
         if args.math_library_probe:
             args.profile_out = "build/c550_math_library_profile.json"
@@ -47,13 +69,13 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             args.profile_out = "profiles/c550_measured_profile.json"
         else:
             args.profile_out = "profiles/c550_xcore1002_profile.json"
-    prof = export_c550_calibration_artifacts(args.raw_out, args.profile_out, args.supplement, args.load_issue_probe, args.math_library_probe)
+    prof = export_c550_calibration_artifacts(raw_out, args.profile_out, args.supplement, args.load_issue_probe, args.math_library_probe)
     if args.sdma_probe:
         from .calibration.active_copy import apply_active_copy_probe
         with open(args.sdma_probe, encoding="utf-8") as handle:
             apply_active_copy_probe(prof, json.load(handle), args.sdma_probe)
         prof.save_json(args.profile_out)
-    print(f"[OK] 已生成原始微探针快照: {args.raw_out}")
+    print(f"[OK] 已生成原始微探针快照: {raw_out}")
     print(f"[OK] 已生成校准档案: {args.profile_out} (profile_id={prof.profile_id})")
     print("\n--- 拟合参数白盒溯源审计表 (严格限定第 0~5 模块与原生硬件微探针) ---")
     for r in prof.fitted_records:
@@ -65,10 +87,16 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 
 
 def _cmd_blind_validate(args: argparse.Namespace) -> int:
-    prof = HardwareProfile.load_json(args.profile)
-    res = run_module6_blind_validation(prof)
+    arch = getattr(args, "arch", "c550")
+    profile_path = args.profile
+    if profile_path is None:
+        profile_path = "profiles/c600_xcore1600_profile.json" if arch == "c600" else "profiles/c550_xcore1002_profile.json"
+    prof = HardwareProfile.load_json(profile_path)
+    is_c600 = arch == "c600" or prof.quota.arch_code == "xcore1600"
+    res = run_c600_module6_blind_validation(prof) if is_c600 else run_module6_blind_validation(prof)
+    title = "沐曦 C600-U 第 6 模块严格盲测验证报告" if is_c600 else "沐曦 C550 第 6 模块严格盲测验证报告"
     print("================================================================")
-    print(f" 沐曦 C550 第 6 模块严格盲测验证报告 (Profile: {prof.profile_id})")
+    print(f" {title} (Profile: {prof.profile_id})")
     print("================================================================")
     print(
         f" 定量耗时预测 ({res['num_latency_cases']} 组) : "
@@ -388,7 +416,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     c_cal = sub.add_parser("calibrate", help="从第 0~5 模块微探针原始值拟合生成硬件 Profile")
-    c_cal.add_argument("--raw-out", default="profiles/c550_raw_microprobes_m0_m5.json")
+    c_cal.add_argument("--arch", choices=["c550", "c600"], default="c550", help="目标硬件架构家族")
+    c_cal.add_argument("--raw-out", default=None, help="原始微探针 JSON 输出路径")
     c_cal.add_argument("--profile-out", default=None, help="硬件校准档案输出路径")
     c_cal.add_argument("--supplement", default=None, help="单节点或合并后的 C550 原生补测微探针 JSON")
     c_cal.add_argument("--sdma-probe", help="可选的 C550 活跃流连续 D2D 微探针 JSON")
@@ -397,8 +426,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     c_cal.set_defaults(func=_cmd_calibrate)
 
     c_val = sub.add_parser("blind-validate", help="在第 6 模块隔离实测数据上执行防过拟合盲测")
-    c_val.add_argument("--profile", default="profiles/c550_xcore1002_profile.json")
-    c_val.add_argument("--json-out", default="build/c550_module6_blind_validation.json")
+    c_val.add_argument("--arch", choices=["c550", "c600"], default="c550", help="目标盲测架构")
+    c_val.add_argument("--profile", default=None, help="待验证硬件校准档案路径")
+    c_val.add_argument("--json-out", default=None, help="盲测结果 JSON 输出路径")
     c_val.set_defaults(func=_cmd_blind_validate)
 
     c_prd = sub.add_parser("predict", help="评估单个算子配置（目录算子或外部自定义 KernelSpec JSON）")

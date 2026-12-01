@@ -27,6 +27,8 @@ class UnfusedBuildContext:
     tile_overrides: Dict[str, int]
     mul_dt_override: Optional[DType] = None
     pipeline_stages_override: Optional[int] = None
+    cu_count: int = 104
+    l2_cache_total_bytes: int = 8 * 1024 * 1024
 
     def add_aux_tensor(self, tensor: TensorContract) -> None:
         self.tensors = [x for x in self.tensors if x.name != tensor.name] + [tensor]

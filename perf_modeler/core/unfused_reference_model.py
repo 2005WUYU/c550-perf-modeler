@@ -98,6 +98,8 @@ def _build_expanded_unfused_spec(
     spec: KernelSpec,
     base_dag: AlgorithmicDAG,
     base_sigma: StrategyPoint,
+    cu_count: int = 104,
+    l2_cache_total_bytes: int = 8 * 1024 * 1024,
 ) -> Tuple[KernelSpec, AlgorithmicDAG, StrategyPoint]:
     """基于声明式阶段拓扑将复合融合节点还原为标准算子库逐原语执行图。"""
     ctx = UnfusedBuildContext(
@@ -107,6 +109,8 @@ def _build_expanded_unfused_spec(
         axis_map={ax.name: ax for ax in base_dag.axes},
         edges=list(base_dag.edges),
         tile_overrides=dict(base_sigma.tile_dict()),
+        cu_count=cu_count,
+        l2_cache_total_bytes=l2_cache_total_bytes,
     )
 
     split_pref_stages = try_expand_split_prefix_suffix_attn_dag(ctx, base_dag)
@@ -260,7 +264,13 @@ def evaluate_unfused_reference(
     base_dag = dag_lookup[base_ev.strategy.dag_id]
 
     base_strategy = replace(base_ev.strategy,launch_strategies=())
-    exp_spec, exp_dag, unfused_sigma = _build_expanded_unfused_spec(spec, base_dag, base_strategy)
+    exp_spec, exp_dag, unfused_sigma = _build_expanded_unfused_spec(
+        spec,
+        base_dag,
+        base_strategy,
+        cu_count=profile.quota.cu_count,
+        l2_cache_total_bytes=profile.quota.l2_cache_total_bytes,
+    )
     if (profile.supplement or {}).get("framework_torch_build") == TORCH_BUILD:
         dispatches = {}
         calibration = profile.supplement.get("launch_dimension_microprobe")

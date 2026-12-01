@@ -1,0 +1,671 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "metax_c600u_xcore1600_maca382",
+  "quota": {
+    "device_name": "MetaX C600-U",
+    "arch_code": "xcore1600",
+    "driver_and_toolchain": "Driver 3.9.13 / MACA 3.8.2.16 / VBIOS 1.2.0.33 / mxcc (MACA clang 18.0.0)",
+    "cu_count": 28,
+    "wave_size": 64,
+    "max_threads_per_cu": 2048,
+    "max_waves_per_cu": 32,
+    "max_blocks_per_cu": 16,
+    "max_threads_per_block": 1024,
+    "registers_per_cu": 131072,
+    "max_registers_per_thread": 256,
+    "register_alloc_granularity": 4,
+    "max_local_spill_bytes_per_thread": 4096,
+    "shared_mem_per_cu_bytes": 131072,
+    "max_shared_mem_per_block_bytes": 131072,
+    "shared_alloc_granularity_bytes": 512,
+    "shared_gt_half_locks_1blk": true,
+    "l1_cache_per_cu_bytes": 32768,
+    "l2_cache_total_bytes": 2097152,
+    "cache_line_bytes": 128,
+    "hbm_capacity_bytes": 75161927680,
+    "active_clock_mhz_burst": 1900.0,
+    "active_clock_mhz_sustained": 1900.0,
+    "launch_overhead_host_us": 2.45,
+    "launch_overhead_device_us": 3.96,
+    "launch_overhead_graph_us": 0.0076,
+    "standalone_event_envelope_us": 1.41,
+    "supports_fp8_mma": false,
+    "supports_int8_mma": false,
+    "supports_bf16_mma": true,
+    "supports_fp16_mma": true,
+    "supports_tf32_mma": true,
+    "supports_fp32_mma": true,
+    "supports_fp64_mma": true,
+    "supports_bsm_direct_copy": true,
+    "bsm_dst_xor_corrupts_data": true,
+    "supports_tma": false,
+    "supports_cluster_dsmem": false,
+    "supports_multicast": false,
+    "supports_cas_b128": false,
+    "rdma_gpu_poll_requires_finegrained": true,
+    "register_alloc_granularity_256thr": null,
+    "subcores_per_cu": 4,
+    "python_dispatch_per_launch_us": null,
+    "aten_metadata_call_us": null
+  },
+  "compute": {
+    "units": {
+      "mma_f16": {
+        "unit_name": "mma_f16",
+        "peak_rate_tops_burst": 199.56,
+        "peak_rate_tops_sustained": 199.56,
+        "true_latency_ticks": 14.0,
+        "work_per_wave_inst": 8192.0,
+        "mma_tile_mnk": [
+          16,
+          16,
+          16
+        ],
+        "regs_per_mma_inst": 10,
+        "tier": "S0"
+      },
+      "mma_bf16": {
+        "unit_name": "mma_bf16",
+        "peak_rate_tops_burst": 199.56,
+        "peak_rate_tops_sustained": 199.56,
+        "true_latency_ticks": 14.0,
+        "work_per_wave_inst": 8192.0,
+        "mma_tile_mnk": [
+          16,
+          16,
+          16
+        ],
+        "regs_per_mma_inst": 10,
+        "tier": "S2"
+      },
+      "mma_tf32": {
+        "unit_name": "mma_tf32",
+        "peak_rate_tops_burst": 99.78,
+        "peak_rate_tops_sustained": 99.78,
+        "true_latency_ticks": 14.0,
+        "work_per_wave_inst": 4096.0,
+        "mma_tile_mnk": [
+          16,
+          16,
+          8
+        ],
+        "regs_per_mma_inst": 10,
+        "tier": "S2"
+      },
+      "mma_f32": {
+        "unit_name": "mma_f32",
+        "peak_rate_tops_burst": 2.51,
+        "peak_rate_tops_sustained": 2.51,
+        "true_latency_ticks": 32.0,
+        "work_per_wave_inst": 2048.0,
+        "mma_tile_mnk": [
+          16,
+          16,
+          4
+        ],
+        "regs_per_mma_inst": 10,
+        "tier": "S2"
+      },
+      "mma_f64": {
+        "unit_name": "mma_f64",
+        "peak_rate_tops_burst": 1.8,
+        "peak_rate_tops_sustained": 1.8,
+        "true_latency_ticks": 281.04,
+        "work_per_wave_inst": 2048.0,
+        "mma_tile_mnk": [
+          16,
+          16,
+          4
+        ],
+        "regs_per_mma_inst": 14,
+        "tier": "S2"
+      },
+      "vfma_f32": {
+        "unit_name": "vfma_f32",
+        "peak_rate_tops_burst": 6.76,
+        "peak_rate_tops_sustained": 6.76,
+        "true_latency_ticks": 7.51,
+        "work_per_wave_inst": 128.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "valu_f32": {
+        "unit_name": "valu_f32",
+        "peak_rate_tops_burst": 3.38,
+        "peak_rate_tops_sustained": 3.38,
+        "true_latency_ticks": 8.0,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "vfma_f16x2": {
+        "unit_name": "vfma_f16x2",
+        "peak_rate_tops_burst": 12.98,
+        "peak_rate_tops_sustained": 12.98,
+        "true_latency_ticks": 11.0,
+        "work_per_wave_inst": 256.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "vfma_bf16x2": {
+        "unit_name": "vfma_bf16x2",
+        "peak_rate_tops_burst": 9.57,
+        "peak_rate_tops_sustained": 9.57,
+        "true_latency_ticks": 49.0,
+        "work_per_wave_inst": 256.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "ialu_u32": {
+        "unit_name": "ialu_u32",
+        "peak_rate_tops_burst": 3.38,
+        "peak_rate_tops_sustained": 3.38,
+        "true_latency_ticks": 8.0,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "imad_u32": {
+        "unit_name": "imad_u32",
+        "peak_rate_tops_burst": 3.23,
+        "peak_rate_tops_sustained": 3.23,
+        "true_latency_ticks": 11.5,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "sfu_exp2": {
+        "unit_name": "sfu_exp2",
+        "peak_rate_tops_burst": 0.84,
+        "peak_rate_tops_sustained": 0.84,
+        "true_latency_ticks": 55.0,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "sfu_rsqrt": {
+        "unit_name": "sfu_rsqrt",
+        "peak_rate_tops_burst": 0.84,
+        "peak_rate_tops_sustained": 0.84,
+        "true_latency_ticks": 55.0,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "sfu_rcp": {
+        "unit_name": "sfu_rcp",
+        "peak_rate_tops_burst": 0.73,
+        "peak_rate_tops_sustained": 0.73,
+        "true_latency_ticks": 63.0,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "sfu_tanh": {
+        "unit_name": "sfu_tanh",
+        "peak_rate_tops_burst": 0.5,
+        "peak_rate_tops_sustained": 0.5,
+        "true_latency_ticks": 92.5,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "sfu_log2": {
+        "unit_name": "sfu_log2",
+        "peak_rate_tops_burst": 0.42,
+        "peak_rate_tops_sustained": 0.42,
+        "true_latency_ticks": 109.04,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "sfu_trig": {
+        "unit_name": "sfu_trig",
+        "peak_rate_tops_burst": 0.19,
+        "peak_rate_tops_sustained": 0.19,
+        "true_latency_ticks": 241.81,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "cvt": {
+        "unit_name": "cvt",
+        "peak_rate_tops_burst": 2.99,
+        "peak_rate_tops_sustained": 2.99,
+        "true_latency_ticks": 12.0,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      },
+      "shfl": {
+        "unit_name": "shfl",
+        "peak_rate_tops_burst": 1.68,
+        "peak_rate_tops_sustained": 1.68,
+        "true_latency_ticks": 215.9,
+        "work_per_wave_inst": 64.0,
+        "mma_tile_mnk": null,
+        "regs_per_mma_inst": 0,
+        "tier": "S2"
+      }
+    },
+    "co_issue_eta_same_wave": {
+      "mma__global_load": 1.053,
+      "global_load__mma": 1.053,
+      "mma__cvt": 0.737,
+      "cvt__mma": 0.737,
+      "mma__vfma_f32": 0.714,
+      "vfma_f32__mma": 0.714,
+      "mma__shared_load": 0.625,
+      "shared_load__mma": 0.625,
+      "mma__sfu": 0.588,
+      "sfu__mma": 0.588,
+      "vfma_f32__ialu_u32": 0.094,
+      "ialu_u32__vfma_f32": 0.094,
+      "vfma_f32__imad_u32": -0.062,
+      "imad_u32__vfma_f32": -0.062,
+      "vfma_f32__sfu": 0.2,
+      "sfu__vfma_f32": 0.2,
+      "vfma_f32__global_load": 0.5,
+      "global_load__vfma_f32": 0.5,
+      "vfma_f32__shared_load": 0.111,
+      "shared_load__vfma_f32": 0.111,
+      "sfu__global_load": 0.674,
+      "global_load__sfu": 0.674,
+      "sfu__shared_load": -0.027,
+      "shared_load__sfu": -0.027,
+      "imad_u32__global_load": 0.471,
+      "global_load__imad_u32": 0.471,
+      "imad_u32__shared_load": -1.214,
+      "shared_load__imad_u32": -1.214,
+      "cvt__global_load": 0.632,
+      "global_load__cvt": 0.632,
+      "cvt__shared_load": -0.6,
+      "shared_load__cvt": -0.6
+    },
+    "co_issue_eta_split_wave": {
+      "mma__global_load": -0.148,
+      "global_load__mma": -0.148,
+      "mma__cvt": 0.0,
+      "cvt__mma": 0.0,
+      "mma__vfma_f32": 0.0,
+      "vfma_f32__mma": 0.0,
+      "mma__shared_load": -0.241,
+      "shared_load__mma": -0.241,
+      "mma__sfu": 0.536,
+      "sfu__mma": 0.536,
+      "vfma_f32__ialu_u32": 0.444,
+      "ialu_u32__vfma_f32": 0.444,
+      "vfma_f32__imad_u32": 0.143,
+      "imad_u32__vfma_f32": 0.143,
+      "vfma_f32__sfu": 0.35,
+      "sfu__vfma_f32": 0.35,
+      "vfma_f32__global_load": 0.444,
+      "global_load__vfma_f32": 0.444,
+      "vfma_f32__shared_load": -0.25,
+      "shared_load__vfma_f32": -0.25,
+      "sfu__global_load": 0.776,
+      "global_load__sfu": 0.776,
+      "sfu__shared_load": 0.77,
+      "shared_load__sfu": 0.77,
+      "imad_u32__global_load": -0.276,
+      "global_load__imad_u32": -0.276,
+      "imad_u32__shared_load": -0.167,
+      "shared_load__imad_u32": -0.167,
+      "cvt__global_load": -0.103,
+      "global_load__cvt": -0.103,
+      "cvt__shared_load": -0.818,
+      "shared_load__cvt": -0.818
+    },
+    "roofline_lp_exponent": 1.61,
+    "fast_trig_large_angle_max_err": 0.0746,
+    "exact_trig_max_err": 5.96e-08,
+    "bare_mma_cu_scaling_tops": null,
+    "matrix_load_issue": null,
+    "math_library_service": null
+  },
+  "memory": {
+    "hbm_peak_bw_1r1w_vec4_gbs": 1219.0,
+    "hbm_peak_bw_1r1w_scalar_gbs": 485.0,
+    "hbm_peak_bw_read_only_vec4_gbs": 1668.7,
+    "hbm_peak_bw_write_only_gbs": 1431.3,
+    "hbm_peak_bw_2r1w_vec4_gbs": 1254.3,
+    "l2_hot_read_bw_gbs": 4356.7,
+    "shared_bank_free_bw_gbs": 1863.6,
+    "shared_broadcast_bw_gbs": 2050.0,
+    "shared_32way_conflict_bw_gbs": 279.5,
+    "l1_hit_latency_ns": 53.0,
+    "l2_hit_latency_ns": 123.6,
+    "hbm_zero_load_latency_ns": 322.7,
+    "tlb_large_span_extra_ns": 44.84,
+    "loaded_latency_max_multiplier": 1.122,
+    "littles_law_half_sat_bytes": 393429.4,
+    "read_stride_retention_lut": {
+      "1": 1.0,
+      "4": 0.93039,
+      "16": 0.45908,
+      "64": 0.26999,
+      "256": 0.31704,
+      "1024": 0.37606,
+      "4096": 0.37057,
+      "permutation": 0.18534
+    },
+    "write_stride_retention_lut": {
+      "1": 1.0,
+      "4": 0.01782,
+      "16": 0.00458,
+      "64": 0.01806,
+      "256": 0.01668,
+      "1024": 0.00806,
+      "4096": 0.008,
+      "permutation": 0.01638
+    },
+    "width_alignment_retention_lut": {
+      "1__0": 0.0671,
+      "1__4": 0.1384,
+      "1__16": 0.1384,
+      "1__32": 0.1395,
+      "1__64": 0.1406,
+      "2__0": 0.2594,
+      "2__4": 0.2558,
+      "2__16": 0.2562,
+      "2__32": 0.2555,
+      "2__64": 0.2627,
+      "4__0": 0.4579,
+      "4__4": 0.4166,
+      "4__16": 0.4219,
+      "4__32": 0.4194,
+      "4__64": 0.4634,
+      "8__0": 0.7277,
+      "8__16": 0.6599,
+      "8__32": 0.6725,
+      "8__64": 0.7533,
+      "16__0": 1.0,
+      "16__16": 0.905,
+      "16__32": 0.9248,
+      "16__64": 1.0445
+    },
+    "local_spill_ns_per_thread_byte_chip": 81.97,
+    "inflight_bytes_per_wave_base": 502.0
+  },
+  "movement": {
+    "bsm_direct_bw_gbs": 621.2,
+    "ldg_sts_bw_gbs": 598.5,
+    "d2d_runtime_bw_gbs": 836.2,
+    "sm_copy_bw_gbs": 1101.0,
+    "pcie_h2d_numa0_bw_gbs": 28.86,
+    "pcie_h2d_numa1_bw_gbs": 28.76,
+    "pcie_d2h_numa0_bw_gbs": 28.45,
+    "pcie_bidir_speedup": 1.95,
+    "deferred_wait_speedup_multi_tile": 1.2,
+    "d2d_active_startup_us": null
+  },
+  "interconnect": {
+    "p2p_min_latency_us": 45.3,
+    "p2p_uni_bw_gbs": 50.69,
+    "p2p_bidir_bw_gbs": 100.45,
+    "p2p_4way_bw_gbs": 202.76,
+    "collective_base_latency_us": {
+      "allreduce_2gpu": 30.72
+    },
+    "collective_algbw_lut_gbs": {
+      "allreduce_2gpu": {
+        "1048576": 16.88,
+        "2097152": 22.76,
+        "3145728": 28.61,
+        "4194304": 31.02,
+        "16777216": 54.74,
+        "67108864": 64.49
+      }
+    },
+    "roce_write_lut": {},
+    "roce_read_lut": {},
+    "comp_comm_stretch_lut": {},
+    "comm_first_launch_delay_us": 30.0,
+    "ranks_per_node": 8,
+    "intra_node_8gpu_ring_agg_bw_gbs": null,
+    "roce_24gpu_ring_lut": null
+  },
+  "atomics": {
+    "uncontended_atomic_gops_lut": {
+      "add__u32__global": 8.96,
+      "add__u32__shared": 14.69,
+      "add__i32__global": 9.14,
+      "add__i32__shared": 14.22,
+      "add__u64__global": 11.2,
+      "add__u64__shared": 13.78,
+      "add__fp32__global": 13.18,
+      "add__fp32__shared": 13.78,
+      "add__fp64__global": 13.18,
+      "add__fp64__shared": 12.99,
+      "add__fp16__global": 1.03,
+      "add__fp16__shared": 1.03,
+      "add__bf16__global": 1.03,
+      "add__bf16__shared": 1.03,
+      "min__u32__global": 8.96,
+      "min__u32__shared": 14.6,
+      "max__u32__global": 8.96,
+      "max__u32__shared": 14.6,
+      "cas__u32__global": 2.72,
+      "cas__u32__shared": 11.95,
+      "cas__u64__global": 6.64,
+      "cas__u64__shared": 10.93
+    },
+    "return_value_retention_ratio": 0.6756,
+    "stride_cacheline_retention_ratio": 0.5717,
+    "block_bucket_64way_retention_ratio": 0.1712,
+    "single_hotspot_gops": 1.3,
+    "wave_leader_agg_recovery_ratio": 0.9454,
+    "peer_atomic_retention_ratio": 1.0051,
+    "host_pinned_atomic_gops": 0.0056,
+    "scope_order_retention_lut": {
+      "cta__relaxed": 1.0,
+      "cta__acq_rel": 0.98,
+      "gpu__relaxed": 1.0,
+      "gpu__acq_rel": 0.85,
+      "sys__relaxed": 1.0,
+      "sys__acq_rel": 0.8
+    },
+    "fence_empty_us_104x64r": 18.4,
+    "fence_4writes_us_104x64r": 117.0,
+    "global_u32_add_bucket_gops_104x256": {
+      "1": 1.3,
+      "1792": 2.95,
+      "4096": 17.23
+    }
+  },
+  "fitted_records": [
+    {
+      "param_name": "compute.roofline_lp_exponent",
+      "value": 1.61,
+      "unit": "dimensionless",
+      "tier": "S2",
+      "formula_desc": "T_pred(AI) = T_launch + (T_mem_net^p + T_comp_net(AI)^p)^(1/p) 在 18 点经验 Roofline 最小二乘拟合",
+      "source_probes": [
+        "02-C600.md#Detail1A_L89-L108"
+      ],
+      "fit_mape_pct": 1.898
+    },
+    {
+      "param_name": "memory.hbm_peak_bw_1r1w_vec4_gbs",
+      "value": 1219.0,
+      "unit": "GB/s",
+      "tier": "S0",
+      "formula_desc": "200ms 预热 1 GiB 轮换拷贝 Event 实测稳态带宽（mx-smi 遥测 1,205-1,214 GB/s）",
+      "source_probes": [
+        "02-C600.md#Table2.1_L212"
+      ],
+      "fit_mape_pct": 0.5
+    },
+    {
+      "param_name": "memory.hbm_peak_bw_read_only_vec4_gbs",
+      "value": 1668.7,
+      "unit": "GB/s",
+      "tier": "S0",
+      "formula_desc": "200ms 预热 1 GiB 轮换纯读 Event 实测稳态带宽（mx-smi 遥测 1,631-1,646 GB/s）",
+      "source_probes": [
+        "02-C600.md#Table2.1_L211"
+      ],
+      "fit_mape_pct": 0.5
+    },
+    {
+      "param_name": "memory.littles_law_half_sat_bytes",
+      "value": 393429.4,
+      "unit": "Bytes",
+      "tier": "S0",
+      "formula_desc": "V_1/2 = BW_copy * Lat_hbm_zero_load (Little's Law 零自由参数乘积)",
+      "source_probes": [
+        "02-C600.md#Table2.1_L212",
+        "02-C600.md#Table2.2_L230-L231"
+      ],
+      "fit_mape_pct": 1.0
+    },
+    {
+      "param_name": "quota.standalone_event_envelope_us",
+      "value": 1.41,
+      "unit": "us",
+      "tier": "S0",
+      "formula_desc": "跨 4 个数量级纯搬运测试点扣除 Little's Law 传输耗时后的最小相对误差包络截距",
+      "source_probes": [
+        "02-C600.md#Table1.2_L63-L65",
+        "02-C600.md#Table2.1_L211-L215"
+      ],
+      "fit_mape_pct": 14.75
+    },
+    {
+      "param_name": "memory.inflight_bytes_per_wave_base",
+      "value": 502.0,
+      "unit": "Bytes/Wave",
+      "tier": "S0",
+      "formula_desc": "在严格时间重叠 (>=97.3%) 后台并发梯度 (bg=7/28/112 Blocks) 拟合单 Wave 基础在途字节",
+      "source_probes": [
+        "02-C600.md#Table2.2(2)_L235-L240"
+      ],
+      "fit_mape_pct": 3.5
+    },
+    {
+      "param_name": "memory.l2_hot_read_bw_gbs",
+      "value": 4356.7,
+      "unit": "GB/s",
+      "tier": "S2",
+      "formula_desc": "[PROVISIONAL P0 GAP] bw_read_1GiB * (Lat_hbm / Lat_l2) 延迟反比初估，待 256 MiB L2 工作集扫掠替换",
+      "source_probes": [
+        "02-C600.md#Table2.1_L211",
+        "02-C600.md#Table2.2_L227-L231"
+      ],
+      "fit_mape_pct": 0.0
+    },
+    {
+      "param_name": "memory.local_spill_ns_per_thread_byte_chip",
+      "value": 81.97,
+      "unit": "ns/byte",
+      "tier": "S2",
+      "formula_desc": "[PROVISIONAL P0 GAP] 暂沿用 MACA 溢出斜率初值，待 C600 栈溢出微探针补测替换",
+      "source_probes": [
+        "01-C600-measurement-methods.md#L137"
+      ],
+      "fit_mape_pct": 0.0
+    }
+  ],
+  "supplement": {
+    "calibration_status": "initial_provisional_m0_m5",
+    "doc_source": "02-C600.md#L1-L567 (Modules 0..5 ONLY)",
+    "calibration_gaps": [
+      {
+        "param_path": "quota.register_alloc_granularity & memory.local_spill_ns_per_thread_byte_chip",
+        "priority": "P0",
+        "status": "provisional_inherited_from_maca_baseline",
+        "provisional_value": {
+          "register_alloc_granularity": 4,
+          "max_local_spill_bytes_per_thread": 4096,
+          "local_spill_ns_per_thread_byte_chip": 81.97
+        },
+        "derivation_basis": "硬件寄存器与 HBM 配置尚未在 C600 上运行寄存器分配梯子及栈溢出探针，暂保留 MACA 同构初值",
+        "required_probe": "在 C600 运行寄存器粒度梯子 (0..256 Regs/thread) 与 0/1.7K/3.3K/4.8K local spill 斜率微探针",
+        "doc_ref": "01-C600-measurement-methods.md#L137"
+      },
+      {
+        "param_path": "quota.shared_alloc_granularity_bytes & quota.shared_gt_half_locks_1blk",
+        "priority": "P0",
+        "status": "provisional_inherited_from_maca_baseline",
+        "provisional_value": {
+          "shared_alloc_granularity_bytes": 512,
+          "shared_gt_half_locks_1blk": true
+        },
+        "derivation_basis": "已实测单 CU / 单块 Shared 为 128 KiB，但 >64 KiB 是否锁死 1 Blk/CU 及分配粒距尚无实测断崖曲线",
+        "required_probe": "在 C600 扫掠 1 KiB..128 KiB Shared 驻留活跃块数断崖台阶",
+        "doc_ref": "01-C600-measurement-methods.md#L137"
+      },
+      {
+        "param_path": "memory.l2_hot_read_bw_gbs & memory.shared_*_bw_gbs",
+        "priority": "P0",
+        "status": "provisional_derived",
+        "provisional_value": {
+          "l2_hot_read_bw_gbs": "latency_ratio_estimate",
+          "shared_bank_free_bw_gbs": "bsm_scaled_estimate"
+        },
+        "derivation_basis": "当前缺少 256 MiB 固定读工作集随 L2(2 MiB) 变化曲线与纯 Shared stride=0/1/32 带宽表；暂按全环 L2/HBM 延迟比与片上搬运比例估算",
+        "required_probe": "补测 256 MiB 读取工作集 (512 KiB..16 MiB) L2 复用扫描及 Shared stride 0/1/32 独立带宽",
+        "doc_ref": "01-C600-measurement-methods.md#L137-L138"
+      },
+      {
+        "param_path": "memory.loaded_latency_max_multiplier & atomics.global_u32_add_bucket_gops",
+        "priority": "P0",
+        "status": "partial_lower_saturation_observed",
+        "provisional_value": {
+          "max_bg_bw_observed_gbs": 502.82,
+          "bucket_points": [
+            1,
+            28,
+            1792,
+            4096
+          ]
+        },
+        "derivation_basis": "带载延迟最高测至后台 503 GB/s (+13.8%)，尚未测 >1000 GB/s 满饱和拐点；原子桶尚缺 1->4096 完整 12 档对数阶梯",
+        "required_probe": "补测高并发背景流 (>1,000 GB/s) 带载延迟高水位点及 L2 原子 12 档桶冲突曲线",
+        "doc_ref": "01-C600-measurement-methods.md#L137"
+      },
+      {
+        "param_path": "compute.units.mma_bf16 / mma_i8 / sustained_power_cap",
+        "priority": "P1",
+        "status": "partial_or_unverified_builtin",
+        "provisional_value": {
+          "supports_int8_mma": false,
+          "mma_bf16_tops": 199.56
+        },
+        "derivation_basis": "mma.bf16.k16 实测单周期 14.0 ticks 与 f16 完全一致，故 BF16 峰值暂取 199.56 TFLOPS；旧 i8 内置符号在 xcore1600 报错故暂关闭 supports_int8_mma",
+        "required_probe": "核对 xcore1600 SDK 头文件确认 INT8 MMA 内置符号、补测 mcBLAS BF16 全尺寸吞吐及同板双卡 520 W 并发降频曲线",
+        "doc_ref": "01-C600-measurement-methods.md#L138"
+      },
+      {
+        "param_path": "interconnect.collective_4gpu_8gpu / roce_lut / comp_comm_stretch_lut",
+        "priority": "P1/P2",
+        "status": "provisional_2gpu_only",
+        "provisional_value": {
+          "measured_collective": "allreduce_2gpu_mx",
+          "multi_node_roce": "unmeasured"
+        },
+        "derivation_basis": "单机非独占下仅完成 2 卡 MX P2P 与分组提交 2 卡 AllReduce；4/8 卡集合、GEMM+MCCL 重叠拉伸及跨机 RoCE 待补测",
+        "required_probe": "在独占窗口补测 4/8 卡集合扩展曲线、双流 GEMM+MCCL 拉伸比及双机 bnxt_re GPUDirect RDMA",
+        "doc_ref": "01-C600-measurement-methods.md#L138-L139"
+      }
+    ],
+    "measured_vs_provisional_summary": {
+      "total_gaps": 6,
+      "p0_gaps": 4,
+      "p1_or_p2_gaps": 2
+    }
+  }
+}

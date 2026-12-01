@@ -735,6 +735,13 @@ def check_constraints_and_occupancy(
             f"{q.device_name} ({q.driver_and_toolchain}) 未打通原生 FP8 Matrix Core 指令，须经软件反量化至 BF16/FP16",
             None,
         )
+    if has_mma and strategy.mul_dtype in {DType.INT8, DType.UINT8} and not q.supports_int8_mma:
+        return (
+            False,
+            "UNSUPPORTED_INT8_MMA",
+            f"{q.device_name} ({q.driver_and_toolchain}) 尚未验证原生 INT8 Matrix Core 内置符号，须待实机补测或改用 FP16/BF16",
+            None,
+        )
     if strategy.movement_engine == MovementEngine.TMA_BULK and not q.supports_tma:
         return (
             False,
@@ -761,7 +768,7 @@ def check_constraints_and_occupancy(
             return (
                 False,
                 "BSM_DST_XOR_DATA_CORRUPTION",
-                "实测 C550 ldg_b128_bsm 配合目的侧 Shared 按 Lane XOR 会触发大规模静默数据写错，必须改用源侧 Global XOR",
+                f"实测 {q.device_name} ldg_b128_bsm 配合目的侧 Shared 按 Lane XOR 会触发大规模静默数据写错，必须改用源侧 Global XOR",
                 None,
             )
         if any(

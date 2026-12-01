@@ -147,34 +147,48 @@ def _generate_directives(
     tips: List[str] = []
     q = profile.quota
 
+    half_smem_b = q.shared_mem_per_cu_bytes // 2
+    half_smem_kib = half_smem_b // 1024
+    l2_mib = q.l2_cache_total_bytes / (1024.0 * 1024.0)
+    l2_eff_mib = round(l2_mib * 0.85, 1)
+    l2_mib_label = f"{int(l2_mib)}MiB" if abs(l2_mib - round(l2_mib)) < 1e-6 else f"{l2_mib:.1f}MiB"
+
     if occ.spill_bytes_per_thread > 0:
         tips.append(
             f"当前每线程活跃寄存器达 {occ.live_registers_per_thread}，产生 {occ.spill_bytes_per_thread}B 局部内存溢出；"
             f"应缩小单块输出瓦片、启用 Split-K 或切换为重读/片上压缩驻留将寄存器压回 {q.max_registers_per_thread} 以内。"
         )
-    if occ.shared_mem_bytes_per_block > (q.shared_mem_per_cu_bytes // 2):
+    if occ.shared_mem_bytes_per_block > half_smem_b:
         tips.append(
-            f"单块 Shared 用量 {occ.shared_mem_bytes_per_block}B 跨过 32KiB 驻留台阶，每 CU 锁死 1 Block；"
-            f"若处于访存或延迟受限区，建议压缩片上精度（如原样暂存 FP8/INT8）将块容量控制在 <=32KiB 恢复 >=2 Blocks/CU。"
+            f"单块 Shared 用量 {occ.shared_mem_bytes_per_block}B 跨过 {half_smem_kib}KiB 驻留台阶，每 CU 锁死 1 Block；"
+            f"若处于访存或延迟受限区，建议压缩片上精度（如原样暂存 FP8/INT8）将块容量控制在 <={half_smem_kib}KiB 恢复 >=2 Blocks/CU。"
         )
     if primary == BottleneckCategory.WAVE_UNDER_OCCUPANCY or occ.grid_blocks < q.cu_count:
         tips.append(
             f"总网格块数 G={occ.grid_blocks}（最忙 CU 波次不均放大系数 {occ.cu_imbalance_factor:.2f}x），"
-            f"应沿归约维启用适度 Split-K（注意使总块数贴近 {q.cu_count * occ.blocks_per_cu_residency} 整数波次且中间态 <=6.8MiB 留存 L2）。"
+            f"应沿归约维启用适度 Split-K（注意使总块数贴近 {q.cu_count * occ.blocks_per_cu_residency} 整数波次且中间态 <={l2_eff_mib:g}MiB 留存 L2）。"
         )
     if primary == BottleneckCategory.HBM_BANDWIDTH:
         tips.append(
-            f"受限于全局 HBM 带宽：确保启用 16B (vector4 / ldg_b128) 对齐访问、对二维矩阵开启 GROUP_M={max(4, strategy.group_m)} 提升 8MiB L2 跨块复用。"
+            f"受限于全局 HBM 带宽：确保启用 16B (vector4 / ldg_b128) 对齐访问、对二维矩阵开启 GROUP_M={max(4, strategy.group_m)} 提升 {l2_mib_label} L2 跨块复用。"
         )
     if primary == BottleneckCategory.SFU_TRANSCENDENTAL or secondary == BottleneckCategory.SFU_TRANSCENDENTAL:
+        sfu_exp2 = profile.compute.units.get("sfu_exp2")
+        sfu_rate = sfu_exp2.peak_rate_tops_burst if sfu_exp2 else 2.23
+        eta_same = profile.compute.co_issue_eta_same_wave.get("mma__sfu", 0.239)
+        eta_split = profile.compute.co_issue_eta_split_wave.get("mma__sfu", 0.705)
+        if eta_split > eta_same + 0.05:
+            sfu_advice = f"应采用双 Wave 组乒乓分工使跨 Wave 重叠率升至 {eta_split:.3f}。"
+        else:
+            sfu_advice = f"当前同 Wave 与跨 Wave 重叠率分别为 {eta_same:.3f} / {eta_split:.3f}，优先维持同 Wave 交织减少同步开销。"
         tips.append(
-            "SFU 超越函数吞吐（exp2f 仅 2.23 TOps/s，同 Wave 与 MMA 重叠率仅 0.239）构成关键约束；"
-            "应采用双 Wave 组乒乓分工使跨 Wave 重叠率升至 0.705。"
+            f"SFU 超越函数吞吐（exp2f 仅 {sfu_rate:.2f} TOps/s，同 Wave 与 MMA 重叠率 {eta_same:.3f}）构成关键约束；"
+            + sfu_advice
         )
     if primary == BottleneckCategory.ATOMIC_CONTENTION:
         tips.append(
-            "全局原子碰撞排队成为主导瓶颈（禁用半精度打包原子 f16x2/bf16x2）；"
-            "若桶数可装入 32KiB 优先改用片上 Shared 私有表聚合，高碰撞大规模更新建议切换为先空间分桶再按目标行独占 vFMA 聚集。"
+            f"全局原子碰撞排队成为主导瓶颈（禁用半精度打包原子 f16x2/bf16x2）；"
+            f"若桶数可装入 {half_smem_kib}KiB 优先改用片上 Shared 私有表聚合，高碰撞大规模更新建议切换为先空间分桶再按目标行独占 vFMA 聚集。"
         )
     if primary == BottleneckCategory.INTERCONNECT_RDMA:
         tips.append(

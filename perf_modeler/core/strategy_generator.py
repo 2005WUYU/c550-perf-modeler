@@ -39,10 +39,13 @@ def generate_candidate_strategies(
     max_candidates_per_dag: int = 2500,
     wave_size: int = 64,
     available_units=None,
-    shared_limit=None,
+    shared_limit: Optional[int] = None,
+    cu_count: int = 104,
     matrix_programs=None,
 ) -> List[StrategyPoint]:
     """针对 KernelSpec 中的全部候选 DAG 展开 5 维正交策略点。"""
+    eff_shared = int(shared_limit) if shared_limit is not None else 65536
+    eff_cus = max(1, int(cu_count))
     all_points: List[StrategyPoint] = []
     from . import tiled_transpose
     exchange = next((d for d in spec.candidate_dags if d.dag_id == tiled_transpose.DAG_ID), None)
@@ -52,7 +55,10 @@ def generate_candidate_strategies(
             all_points.extend(shared_tiles)
             continue
         if dag.dag_id == pull_pointwise_service.DAG_ID:
-            base_points = _generate_for_single_dag(spec, dag, max_candidates_per_dag, wave_size, available_units)
+            base_points = _generate_for_single_dag(
+                spec, dag, max_candidates_per_dag, wave_size, available_units,
+                shared_limit=eff_shared, cu_count=eff_cus,
+            )
             all_points.extend(pull_pointwise_service.pull_pointwise_candidates(spec, dag, base_points, wave_size))
             continue
         # Preserve the established two-slot search budget; construct deeper panels jointly with
@@ -61,7 +67,10 @@ def generate_candidate_strategies(
                         and sum(st.kind == StageKind.MMA_LOOP for st in dag.stages) == 1)
         base = (replace(dag, pipeline_stages_candidates=tuple(s for s in dag.pipeline_stages_candidates if s <= 2))
                 if panel_search else dag)
-        dag_points = _generate_for_single_dag(spec, base, max_candidates_per_dag, wave_size, available_units)
+        dag_points = _generate_for_single_dag(
+            spec, base, max_candidates_per_dag, wave_size, available_units,
+            shared_limit=eff_shared, cu_count=eff_cus,
+        )
         if panel_search:
             from .cooperative_panels import cooperative_panel_candidates
             dag_points.extend(cooperative_panel_candidates(dag, dag_points, available_units, shared_limit))
@@ -293,11 +302,22 @@ def _last_par_tile(dag: AlgorithmicDAG, strategy: StrategyPoint) -> int:
 def _bisect_tile_sequence(
     dag: AlgorithmicDAG,
     pts_with_smem: List[Tuple[StrategyPoint, float]],
+    shared_limit: int = 65536,
+    cu_count: int = 104,
 ) -> List[StrategyPoint]:
     """在同一线程与分组子流内，按片上容量单调排序后依次锚定多波次满核、双块极值、高算术强度单块极值与高驻留窄瓦片，再二分展开。"""
     n = len(pts_with_smem)
     if n <= 2:
         return [p for p, _ in pts_with_smem]
+
+    eff_cus = max(1, int(cu_count))
+    eff_shared = max(1024, int(shared_limit))
+    half_smem = float(eff_shared) * 0.5
+    third_smem = float(eff_shared) * (21504.0 / 65536.0)
+    grid_1w = eff_cus
+    grid_2w = eff_cus * 2
+    grid_4w = eff_cus * 4
+    grid_multi_blk = max(4, min(256, eff_cus * 4))
 
     annotated = sorted(
         (
@@ -308,21 +328,21 @@ def _bisect_tile_sequence(
     )
 
     seed_indices: List[int] = []
-    # Seed 0: 多波次均衡铺满全片 (G >= 416) 且 <=32KiB 双块驻留的最大输出面积瓦片
-    sat_le32 = [idx for idx, (_, sm_b, g, _) in enumerate(annotated) if sm_b <= 32768.0 and g >= 416]
-    if sat_le32:
-        seed_indices.append(max(sat_le32, key=lambda idx: (annotated[idx][3], annotated[idx][1])))
+    # Seed 0: 多波次均衡铺满全片 (G >= 4*CU) 且 <= half_smem 双块驻留的最大输出面积瓦片
+    sat_le_half = [idx for idx, (_, sm_b, g, _) in enumerate(annotated) if sm_b <= half_smem and g >= grid_4w]
+    if sat_le_half:
+        seed_indices.append(max(sat_le_half, key=lambda idx: (annotated[idx][3], annotated[idx][1])))
     else:
-        sat_1w = [idx for idx, (_, sm_b, g, _) in enumerate(annotated) if sm_b <= 32768.0 and g >= 104]
+        sat_1w = [idx for idx, (_, sm_b, g, _) in enumerate(annotated) if sm_b <= half_smem and g >= grid_1w]
         if sat_1w:
             seed_indices.append(max(sat_1w, key=lambda idx: (annotated[idx][3], annotated[idx][1])))
 
-    # Seed 1: (32KiB, 64KiB] 单块区间内满波次 (G >= 208) 免累加器溢出 (<=32K 输出元) 最高面积与宽列复用瓦片
-    gt32_sat = [idx for idx, (_, sm_b, g, _) in enumerate(annotated) if sm_b > 32768.0 and g >= 208]
-    if gt32_sat:
+    # Seed 1: (half_smem, shared_limit] 单块区间内满波次 (G >= 2*CU) 免累加器溢出 (<=32K 输出元) 最高面积与宽列复用瓦片
+    gt_half_sat = [idx for idx, (_, sm_b, g, _) in enumerate(annotated) if sm_b > half_smem and g >= grid_2w]
+    if gt_half_sat:
         seed_indices.append(
             max(
-                gt32_sat,
+                gt_half_sat,
                 key=lambda idx: (
                     1 if annotated[idx][3] <= 32768 else 0,
                     annotated[idx][3],
@@ -332,8 +352,8 @@ def _bisect_tile_sequence(
             )
         )
     else:
-        gt32_any = [idx for idx, (_, sm_b, _, _) in enumerate(annotated) if sm_b > 32768.0]
-        target_pool = gt32_any if gt32_any else list(range(n))
+        gt_half_any = [idx for idx, (_, sm_b, _, _) in enumerate(annotated) if sm_b > half_smem]
+        target_pool = gt_half_any if gt_half_any else list(range(n))
         seed_indices.append(
             max(
                 target_pool,
@@ -346,8 +366,11 @@ def _bisect_tile_sequence(
             )
         )
 
-    # Seed 2: <=21.5KiB 三至四块高并发驻留瓦片 (优先最大并行输出面积，覆盖 12KiB~20KiB 多波次甜点)
-    sat_multi_blk = [idx for idx, (_, sm_b, g, _) in enumerate(annotated) if sm_b <= 21504.0 and g >= 256]
+    # Seed 2: <= third_smem 三至四块高并发驻留瓦片 (优先最大并行输出面积，覆盖多波次甜点)
+    sat_multi_blk = [
+        idx for idx, (_, sm_b, g, _) in enumerate(annotated)
+        if sm_b <= third_smem and g >= grid_multi_blk
+    ]
     if sat_multi_blk:
         seed_indices.append(max(sat_multi_blk, key=lambda idx: (annotated[idx][3], annotated[idx][1])))
 
@@ -357,9 +380,9 @@ def _bisect_tile_sequence(
     seed_indices.append(max_g_cands[-1])
 
     # 补充双块驻留上界、单块容量上界、最小瓦片与中位瓦片
-    le32_indices = [idx for idx, (_, sm_b, _, _) in enumerate(annotated) if sm_b <= 32768.0]
-    if le32_indices:
-        seed_indices.append(le32_indices[-1])
+    le_half_indices = [idx for idx, (_, sm_b, _, _) in enumerate(annotated) if sm_b <= half_smem]
+    if le_half_indices:
+        seed_indices.append(le_half_indices[-1])
     seed_indices.extend([max(range(n), key=lambda idx: (annotated[idx][3], -annotated[idx][1])), n - 1, 0, n // 2])
 
     ordered_pts: List[StrategyPoint] = []
@@ -400,8 +423,12 @@ def _order_bucket_candidates(
     dag: AlgorithmicDAG,
     items: List[StrategyPoint],
     quota: int,
+    shared_limit: int = 65536,
+    cu_count: int = 104,
 ) -> List[StrategyPoint]:
-    """分离合法 <=64KiB 分块与超限/违约诊断分块，优先沿最优无冲突置换子流每轮抽取多档代表瓦片。"""
+    """分离合法 <= shared_limit 分块与超限/违约诊断分块，优先沿最优无冲突置换子流每轮抽取多档代表瓦片。"""
+    eff_shared = max(1024, int(shared_limit))
+    eff_cus = max(1, int(cu_count))
     min_align = min((t.alignment_bytes for t in spec.tensors), default=128)
     feasible: Dict[Tuple[int, int, int, int, int, str, int], List[Tuple[StrategyPoint, float]]] = {}
     tail_fallback: List[Tuple[StrategyPoint, float]] = []
@@ -413,7 +440,7 @@ def _order_bucket_candidates(
             pt.movement_engine == MovementEngine.BSM_DIRECT
             and (pt.vector_width_bytes != 16 or pt.swizzle_mode == SwizzleMode.SMEM_DST_XOR)
         )
-        if sm_b <= 65536.0 and vec_legal and bsm_legal:
+        if sm_b <= float(eff_shared) and vec_legal and bsm_legal:
             swz_pri = _swizzle_priority(pt.movement_engine, pt.swizzle_mode)
             sub_k = (
                 swz_pri,
@@ -443,7 +470,7 @@ def _order_bucket_candidates(
         ),
     )
     sub_streams = [
-        (_bisect_tile_sequence(dag, feasible[sk]), 4 if sk[0] == 0 else 1)
+        (_bisect_tile_sequence(dag, feasible[sk], shared_limit=eff_shared, cu_count=eff_cus), 4 if sk[0] == 0 else 1)
         for sk in ordered_sub_keys
     ]
     sub_cursors = [0 for _ in sub_streams]
@@ -468,7 +495,7 @@ def _order_bucket_candidates(
             break
 
     if len(result) < quota and tail_fallback:
-        for extra_pt in _bisect_tile_sequence(dag, tail_fallback):
+        for extra_pt in _bisect_tile_sequence(dag, tail_fallback, shared_limit=eff_shared, cu_count=eff_cus):
             result.append(extra_pt)
             if len(result) >= quota:
                 break
@@ -480,6 +507,8 @@ def _sample_stratified_candidates(
     dag: AlgorithmicDAG,
     raw_points: List[StrategyPoint],
     max_candidates: int,
+    shared_limit: int = 65536,
+    cu_count: int = 104,
 ) -> List[StrategyPoint]:
     """按契约可行性与异步流水层级对机制桶做三档加权抽样，兼顾诊断覆盖率与主干寻优精度。"""
     buckets: Dict[Tuple, List[StrategyPoint]] = {}
@@ -595,7 +624,9 @@ def _sample_stratified_candidates(
         tier = _bucket_tier(b_key)
         q_b = tier0_quota if tier == 0 else (tier1_quota if tier == 1 else base_quota)
         step_w = 8 if tier == 0 else (2 if tier == 1 else 1)
-        bucket_entries.append((_order_bucket_candidates(spec, dag, b_pts, q_b), step_w, tier))
+        bucket_entries.append(
+            (_order_bucket_candidates(spec, dag, b_pts, q_b, shared_limit=shared_limit, cu_count=cu_count), step_w, tier)
+        )
 
     sampled: List[StrategyPoint] = []
     cursors = [0 for _ in bucket_entries]
@@ -700,6 +731,8 @@ def _generate_for_single_dag(
     max_candidates: int,
     wave_size: int = 64,
     available_units=None,
+    shared_limit: int = 65536,
+    cu_count: int = 104,
 ) -> List[StrategyPoint]:
     # 1. 空间切分轴 T: 各问题维的分块候选笛卡尔积
     axis_names = [ax.name for ax in dag.axes]
@@ -931,4 +964,7 @@ def _generate_for_single_dag(
     raw_points.extend(wave_plans)
     if len(raw_points) <= max_candidates:
         return raw_points
-    return _sample_stratified_candidates(spec, dag, raw_points, max_candidates)
+    return _sample_stratified_candidates(
+        spec, dag, raw_points, max_candidates,
+        shared_limit=shared_limit, cu_count=cu_count,
+    )
