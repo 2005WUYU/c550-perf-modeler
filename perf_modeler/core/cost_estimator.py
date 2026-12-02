@@ -680,7 +680,7 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
                     )
 
             t_body_floor_us = q.launch_overhead_graph_us * 0.95
-            if traffic.total_hbm_bytes > 8.0:
+            if traffic.total_hbm_bytes > 8.0 and (traffic.hbm_read_bytes + traffic.l2_only_bytes) > 8.0:
                 t_body_floor_us += 3.0 * profile.memory.hbm_zero_load_latency_ns * 1e-3
             if st.kind == StageKind.REDUCTION_LOOP:
                 if traffic.total_hbm_bytes <= 8.0 and traffic.l2_only_bytes > 0.0:
@@ -849,6 +849,57 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
                 activity = profile.native_activity_envelope(strategy.block_threads, st_occ.grid_blocks)
                 row_lookup["empty_activity_observation"] = activity
                 core_body_us += activity["estimate_us"]
+        if (
+            not handled_spec_dag
+            and not generic_primitive_body
+            and not row_lookup
+            and st.kind == StageKind.GATHER_SCATTER
+            and any(a.is_indirect_gather and "read" in a.access_mode for a in st.accesses)
+        ):
+            # Non-baseline fused indirect gather without a specialized row-lookup model
+            # must pay resident wave LDG issue service and the serialized index->value round-trip.
+            rates = (profile.compute.matrix_load_issue or {}).get("requests_per_us", {}).get("ldg", {})
+            if rates:
+                from collections import Counter
+                from .matrix_issue import _load_rate
+
+                cu_frac = st_occ.active_cu_count / float(max(1, q.cu_count))
+                total_waves = st_occ.grid_blocks * max(1, strategy.block_threads // q.wave_size)
+                loads = Counter()
+                for acc in st.accesses:
+                    if "read" not in acc.access_mode or acc.tensor_name not in tmap:
+                        continue
+                    eb = max(1, int(round(tmap[acc.tensor_name].dtype.bytes_exact)))
+                    w_b = eb if acc.is_indirect_gather else min(16, max(eb, strategy.vector_width_bytes))
+                    for cand_w in (1, 2, 4, 8, 16):
+                        if w_b <= cand_w and str(cand_w) in rates:
+                            w_b = cand_w
+                            break
+                    else:
+                        w_b = 16
+                    loads[w_b] += total_waves
+                if len(loads) == 1:
+                    loads[8 if "8" in rates else 4] += total_waves
+                if loads:
+                    waves_per_cu = max(
+                        1.0,
+                        min(st_occ.active_waves_per_cu, sum(loads.values()) / max(1, st_occ.active_cu_count)),
+                    )
+                    t_gather_issue = sum(
+                        count / (_load_rate(rates[str(w_b)], waves_per_cu)[0] * cu_frac)
+                        for w_b, count in loads.items()
+                        if str(w_b) in rates and count > 0
+                    )
+                    extra_issue = max(0.0, t_gather_issue - mem_res.t_mem_net_us)
+                    mem_res.t_mem_net_us += extra_issue
+                    core_body_us += extra_issue
+
+            loaded_scale = 1.0 + 0.30 * min(1.0, st_occ.grid_blocks / 16.0)
+            dep_chain_us = (
+                2.0 * profile.memory.hbm_zero_load_latency_ns * loaded_scale
+                + profile.memory.l2_hit_latency_ns
+            ) * 1e-3
+            core_body_us += dep_chain_us
         if rep_cnt > 1:
             step_ws_b = traffic.total_hbm_bytes + traffic.l2_only_bytes
             fits_l2_across_steps = step_ws_b <= (profile.quota.l2_cache_total_bytes * 0.85)

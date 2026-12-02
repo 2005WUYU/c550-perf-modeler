@@ -12,6 +12,7 @@ const CAT_SHORT = {
   cat4_non_strategy_limit: "类别4 · 非策略未超",
   cat5a_wrong_prediction: "类别5A · 失败",
   cat5b_unmodeled: "类别5B · 未建模",
+  excluded_host_dma: "范围外 · PCIe搬运",
 };
 const ACC_FIVE = new Set(["cat1_strategy_match", "cat2_faster_verified", "cat3_closed_time_match", "cat4_non_strategy_limit"]);
 const pageSize = 75;
@@ -57,6 +58,7 @@ function drawContracts() {
       : filter === "exited" ? wasHit && status !== "pass"
       : filter === "acc_five" ? ACC_FIVE.has(contract.category)
       : filter === "pending_faster" ? contract.pending_faster_verify === true
+      : filter === "excluded_host_dma" ? contract.category === "excluded_host_dma"
       : filter.startsWith("cat") ? contract.category === filter
       : !filter || status === filter;
     return searchText.includes(query) && matches;
@@ -182,13 +184,17 @@ async function loadSummary() {
   const fiveCat = summary.five_categories;
   if (fiveCat) {
     get("fiveCatSection").hidden = false;
+    const exNote = fiveCat.excluded_host_dma_contracts
+      ? `（已排除 ${fiveCat.excluded_host_dma_contracts} 项 / ${fiveCat.excluded_host_dma_calls.toLocaleString()} 次 PCIe HtoD/DtoH/HtoA 搬运，原始总计 ${fiveCat.raw_total_contracts} 项）`
+      : "";
     get("fiveCatHeadline").textContent =
-      `预测成立（类别 1+2+3+4）：${fiveCat.accurate_contracts} / ${fiveCat.total_contracts}（${fiveCat.accurate_pct.toFixed(2)}%），覆盖调用 ${fiveCat.accurate_calls.toLocaleString()} / ${fiveCat.total_calls.toLocaleString()}（${fiveCat.accurate_calls_pct.toFixed(2)}%）。类别 2 统一判定为 P<N 且精度通过校验核 C<N。`;
+      `预测成立（类别 1+2+3+4）：${fiveCat.accurate_contracts} / ${fiveCat.total_contracts}（${fiveCat.accurate_pct.toFixed(2)}%），覆盖调用 ${fiveCat.accurate_calls.toLocaleString()} / ${fiveCat.total_calls.toLocaleString()}（${fiveCat.accurate_calls_pct.toFixed(2)}%）。类别 2 统一判定为 P<N 且精度通过校验核 C<N。${exNote}`;
     const fcBody = get("fiveCategories");
     fcBody.replaceChildren();
-    for (const cat of fiveCat.categories) {
+    for (const cat of [...fiveCat.categories, ...(fiveCat.excluded_categories || [])]) {
       const row = fcBody.insertRow();
-      const btn = append(row.insertCell(), "button", `${cat.code}（${cat.is_accurate ? "成立" : "失败"}）`);
+      const label = cat.key === "excluded_host_dma" ? cat.code : `${cat.code}（${cat.is_accurate ? "成立" : "失败"}）`;
+      const btn = append(row.insertCell(), "button", label);
       btn.onclick = () => { get("filter").value = cat.key; changeFilter(); get("rows").scrollIntoView({behavior: "smooth"}); };
       let stdText = cat.short;
       if (cat.pending_faster_contracts) {

@@ -183,16 +183,24 @@ def pull_pointwise_service(spec, dag, strategy, occ, profile) -> Optional[dict]:
             if u_spec and u_spec.peak_rate_tops_burst > 0 and ops_per_elem > 0:
                 t_comp += (ops_per_elem * g["numel"]) / (u_spec.peak_rate_tops_burst * cu_fraction * 1e6)
 
-    # Cold dependent-load chain + store commit round-trip
+    # Cold dependent-load chain + store commit round-trip (avoid double-counting Little's Law cold latency as t_mem dominates)
     hops = int(meta.get("max_gather_hops", 0))
-    loaded_scale = 1.0 + 0.30 * min(1.0, grid / 16.0) if hops >= 1 else 1.0
-    t_dep = ((1 + hops) * mem.hbm_zero_load_latency_ns * loaded_scale + mem.l2_hit_latency_ns) * 1e-3
+    max_svc = max(t_mem, t_issue, t_comp)
+    if hops >= 1:
+        commit_frac = min(1.0, max(0, grid - 1) / 4.0)
+        t_dep = ((1 + hops + commit_frac) * mem.hbm_zero_load_latency_ns + mem.l2_hit_latency_ns) * 1e-3
+        work_us = max(
+            t_mem + t_dep * (t_dep / max(1e-9, t_dep + t_mem)),
+            max(t_issue, t_comp) + t_dep,
+        )
+    else:
+        t_dep = (mem.hbm_zero_load_latency_ns + mem.l2_hit_latency_ns) * 1e-3
+        work_us = max_svc + t_dep
 
     env_obs = profile.native_activity_envelope(strategy.block_threads, grid)
     env_us = float(env_obs["estimate_us"])
     floor_us = _empty_grid_floor_lookup(profile, strategy.block_threads, grid)
 
-    work_us = max(t_mem, t_issue, t_comp) + t_dep
     body_us = max(floor_us + t_dep if floor_us > 0 else 0.0, env_us + work_us)
 
     return {

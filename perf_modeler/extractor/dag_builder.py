@@ -732,6 +732,7 @@ def _build_general_dags(
     }
 
     def _bounded_axes(src_axes: Sequence[AxisSpec], max_prod: int) -> List[AxisSpec]:
+        orig_cands_map = {ax.name: ax.tile_candidates for ax in src_axes}
         cloned_map = {
             ax.name: AxisSpec(ax.name, ax.extent, ax.role, ax.tile_candidates, ax.grid_parallel)
             for ax in src_axes
@@ -756,6 +757,12 @@ def _build_general_dags(
                 rep_tile = min(ax.extent, 64 if ax.name in mma_axis_names else 256)
                 ax.tile_candidates = (max(1, rep_tile),)
 
+        for ax in cloned_map.values():
+            if ax.role == AxisRole.REDUCTION and ax.name in mma_axis_names:
+                orig = orig_cands_map[ax.name]
+                if orig and orig[-1] not in ax.tile_candidates:
+                    ax.tile_candidates = tuple(sorted(set(ax.tile_candidates) | {orig[-1]}))
+
         # In a row-wise SIMT loop a CTA can own one row while its lanes
         # traverse the inner axis. The vector tile minimum applies to the
         # inner work, not to the number of independent rows in that CTA.
@@ -770,6 +777,15 @@ def _build_general_dags(
             row = cloned_map[axes[-2]]
             if row.role == AxisRole.PARALLEL and 1 not in row.tile_candidates:
                 row.tile_candidates = (1,) + row.tile_candidates
+        if (
+            axes
+            and axes[0] not in mma_axis_names
+            and any(stage.kind == StageKind.REDUCTION_LOOP for stage in eager_stages)
+            and all(stage.kind in {StageKind.REDUCTION_LOOP, StageKind.SIMT_LOOP, StageKind.DMA_COPY} for stage in eager_stages)
+        ):
+            outer = cloned_map[axes[0]]
+            if outer.role == AxisRole.PARALLEL and outer.extent > 1 and 1 not in outer.tile_candidates:
+                outer.tile_candidates = (1,) + outer.tile_candidates
         return [cloned_map[a.name] for a in src_axes]
 
     ax_extent_map = {ax.name: ax.extent for ax in all_axes}

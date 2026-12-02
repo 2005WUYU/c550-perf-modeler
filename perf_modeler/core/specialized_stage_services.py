@@ -182,6 +182,12 @@ def apply_specialized_dag_service(
         wave_reduction = row_epilogue_service(spec.tags["row_resident_epilogue"], strategy, st_occ, profile)
         service = max(core_body_us, wave_reduction["dependent_path_us"], wave_reduction["shared_handoff_service_us"])
         core_body_us = wave_reduction["empty_kernel_body_us"] + service
+        floor_us, _ = empty_grid_floor_fn(profile, strategy.block_threads, st_occ.grid_blocks)
+        if floor_us > 0.0:
+            floor_body_us = floor_us + wave_reduction["dependent_path_us"]
+            if floor_body_us > core_body_us:
+                core_body_us = floor_body_us
+                wave_reduction["empty_grid_floor_us"] = floor_us
         wave_reduction.update(body_us=core_body_us, in_kernel_service_us=service)
         return True, wave_reduction, pointwise_requests, core_body_us, t_pipe_fill_us
 

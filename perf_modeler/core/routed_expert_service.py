@@ -1,6 +1,6 @@
 """Cost individual expert-routing schedules from an assignment contract and hardware microprobes."""
 
-from math import ceil
+from math import ceil, hypot
 
 from ..schemas.types import DType
 from .cost_estimator import _empty_grid_floor
@@ -82,15 +82,51 @@ def _projection_choices(d, profile, histogram, block):
         return [], work
     unit = profile.compute.units["mma_bf16"]
     mem, q = profile.memory, profile.quota
+    hbm_r = work["compulsory_read_bytes"]
+    hbm_w = work["output_bytes"]
+    tot_hbm = hbm_r + hbm_w
+    write_share = hbm_w / max(1.0, tot_hbm)
+    if write_share < 0.05:
+        turn_alpha = write_share / 0.05
+        asym_bw = (
+            mem.hbm_peak_bw_read_only_vec4_gbs * (1.0 - turn_alpha)
+            + mem.hbm_peak_bw_2r1w_vec4_gbs * turn_alpha
+        )
+    elif hbm_r >= 1.6 * hbm_w:
+        asym_bw = mem.hbm_peak_bw_2r1w_vec4_gbs
+    else:
+        asym_bw = mem.hbm_peak_bw_1r1w_vec4_gbs
+    threads = 4 * q.wave_size
+    p = profile.compute.roofline_lp_exponent
+    chain = mem.hbm_zero_load_latency_ns / 1000.0 + 2.0 * mem.l2_hit_latency_ns / 1000.0
     choices = []
     for opt in work["options"]:
         bm, bn, bk = (opt[key] for key in ("block_m", "block_n", "block_k"))
         grid, live = opt["launch_grid_ctas"], opt["active_grid_ctas"]
         # One padded-count read per launched CTA. Live CTAs additionally read the expert ID and BM route IDs.
         route_bytes = 4 * (grid + (1 + bm) * live)
-        demand = (opt["cta_panel_read_bytes"] + route_bytes) / (
-            1000 * mem.l2_hot_read_bw_gbs
+        smem_cta = int(2 * (bm + bn) * bk * DType.BF16.bytes_exact)
+        blks_per_cu = max(
+            1,
+            min(
+                q.max_blocks_per_cu,
+                q.shared_mem_per_cu_bytes // max(1, smem_cta),
+                q.max_threads_per_cu // threads,
+            ),
         )
+        conc_ctas = min(live, q.cu_count * blks_per_cu)
+        v_chip = min(tot_hbm * 0.75 + 1024.0, float(conc_ctas * smem_cta))
+        hbm_conc = v_chip / (v_chip + mem.littles_law_half_sat_bytes)
+        hbm_us = tot_hbm / (max(1.0, asym_bw * hbm_conc) * 1000.0)
+
+        cu_frac = min(1.0, max(1, live) / float(q.cu_count))
+        l2_bw_eff = max(1.0, mem.l2_hot_read_bw_gbs * cu_frac)
+        l2_total_bytes = opt["cta_panel_read_bytes"] + route_bytes
+        demand = l2_total_bytes / (1000.0 * l2_bw_eff)
+        l2_only_bytes = max(0.0, l2_total_bytes - hbm_r)
+        l2_marg_us = l2_only_bytes / (1000.0 * l2_bw_eff)
+        mem_us = max(demand, hypot(hbm_us, l2_marg_us))
+
         padded_k = ceil(d["k"] / bk) * bk
         issued = 2 * opt["padded_rows"] * ceil(d["n"] / bn) * bn * padded_k
         mma = (
@@ -98,16 +134,9 @@ def _projection_choices(d, profile, histogram, block):
             / (unit.peak_rate_tops_burst * 1e6)
             * max(1, q.cu_count / max(live, 1))
         )
+        roof_us = (mem_us**p + mma**p) ** (1.0 / p)
         # The guard, packed index operands, and addressed activation/weight fetch form a serial load chain.
-        chain = mem.hbm_zero_load_latency_ns / 1000 + 2 * mem.l2_hit_latency_ns / 1000
-        effective = max(
-            work["compulsory_read_bytes"] / (mem.hbm_peak_bw_read_only_vec4_gbs * 1000),
-            work["output_bytes"] / (mem.hbm_peak_bw_write_only_gbs * 1000),
-            demand,
-            mma,
-            chain,
-        )
-        threads = 4 * q.wave_size
+        effective = chain + roof_us
         time = _grid_body(profile, threads, grid, effective)
         choices.append(
             {
@@ -117,6 +146,10 @@ def _projection_choices(d, profile, histogram, block):
                 "issued_flops": issued,
                 "packed_metadata_bytes": route_bytes,
                 "metadata_to_payload_us": chain,
+                "hbm_us": hbm_us,
+                "l2_marginal_us": l2_marg_us,
+                "mem_us": mem_us,
+                "roofline_us": roof_us,
                 "mma_us": mma,
                 "l2_panel_us": demand,
                 "warps": 4,
@@ -190,6 +223,26 @@ def routed_report(profile, spec, base=None, *, histogram=None, row_block=None):
         ledger["resource_ledger"] = {
             k: v for k, v in work.items() if k not in ("options", "selected")
         }
+    elif d["kind"] == "projection" and block and a > 0 and e > 0:
+        g = min(e, a)
+        min_active_hist = [a] + [0] * (e - 1)
+        balanced_hist = [a // g + (1 if i < a % g else 0) for i in range(g)] + [0] * (e - g)
+        skew_max_hist = [a - (g - 1)] + [1] * (g - 1) + [0] * (e - g)
+        bound_times = {}
+        for label, bound_hist in (
+            ("min_active_us", min_active_hist),
+            ("balanced_us", balanced_hist),
+            ("max_active_us", skew_max_hist),
+        ):
+            bound_choices, _ = _projection_choices(d, profile, bound_hist, block)
+            if bound_choices:
+                bound_times[label] = min(c["predicted_us"] for c in bound_choices)
+        if bound_times:
+            ledger["predicted_us_bounds"] = {
+                **bound_times,
+                "range_us": [min(bound_times.values()), max(bound_times.values())],
+                "scope": "缺少本次路由直方图时的物理端点预测区间（1 激活专家至最大激活专家），不作为单次精确点预测。",
+            }
     request = spec.tags.get("dot_roundoff")
     if (
         d["kind"] == "projection"

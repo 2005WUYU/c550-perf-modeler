@@ -110,6 +110,8 @@ def mccl_protocol_from_symbol(symbol: str, requested: str = "auto") -> str:
         if any(re.fullmatch(r"fc\d*", token) for token in tokens):
             return "fc_ll"
         return "ring_ll" if "ring" in tokens else "ll"
+    if len(tokens) > 1 and any(re.fullmatch(r"fc\d*", token) for token in tokens):
+        return "fc_simple"
     return "simple" if "simple" in tokens else "auto"
 
 
@@ -120,11 +122,15 @@ def _c550_dispatch_measurements():
 
 
 @lru_cache(maxsize=None)
-def _aligned_dispatch_probes(operation):
+def _aligned_dispatch_probes(operation: str, world: int = 4):
+    inventory = _c550_dispatch_measurements()
+    world_obs = inventory.get("world_observations", {}).get(str(world))
+    if world_obs is None:
+        world_obs = inventory["observations"] if world == inventory["world"] else []
     rows = [(row["bytes_per_rank"], {mccl_protocol_from_symbol(s) for s in row["symbols"]})
-            for row in _c550_dispatch_measurements()["observations"] if row["op"] == operation]
-    fc_sizes = [size for size, protocols in rows if protocols == {"fc_ll"}]
-    alignment = math.gcd(*fc_sizes)
+            for row in world_obs if row["op"] == operation]
+    fc_sizes = [size for size, protocols in rows if protocols in ({"fc_ll"}, {"fc_simple"})]
+    alignment = math.gcd(*fc_sizes) if fc_sizes else 0
     aligned = sorted(row for row in rows if alignment and row[0] % alignment == 0)
     return alignment, aligned
 
@@ -133,27 +139,34 @@ def calibrated_mccl_protocol(profile: HardwareProfile, operation: str, world: in
                              per_rank_bytes: float, dtype: str, *, link: str = "metaxlink",
                              physical_topology: str = "fully_connected",
                              mccl_package_version: str | None = None, reduction: str = "sum") -> str:
-    """Infer FC_LL only between agreeing dispatch probes with compatible alignment.
+    """Infer FC_LL or FC_Simple only between agreeing dispatch probes with compatible alignment.
 
     The inventory records kernel symbols, never operation times. Ambiguous
     size transitions and unobserved layouts retain the default policy.
     """
     inventory = _c550_dispatch_measurements()
     library = inventory.get("library")
+    supported_worlds = {int(inventory["world"])} | {
+        int(k) for k in inventory.get("world_observations", {})
+    }
     scalar_type = dtype.lower().split("::")[-1].split(".")[-1].replace("bfloat16", "bf16")
-    if (not library or profile.quota.arch_code != inventory["arch"] or world != inventory["world"]
+    if (not library or profile.quota.arch_code != inventory["arch"] or world not in supported_worlds
             or scalar_type != inventory["dtype"] or link.lower() != inventory["link"]
             or physical_topology.lower() != library["physical_topology"]
             or (operation == "all_reduce" and reduction.lower() != "sum")
             or library["toolkit"] not in profile.quota.driver_and_toolchain.split(" / ")
             or (mccl_package_version is not None and mccl_package_version != library["package_version"])):
         return "auto"
-    alignment, aligned = _aligned_dispatch_probes(operation)
+    alignment, aligned = _aligned_dispatch_probes(operation, world)
     if not alignment or per_rank_bytes % alignment:
         return "auto"
     lower = next((protocols for size, protocols in reversed(aligned) if size <= per_rank_bytes), set())
     upper = next((protocols for size, protocols in aligned if size >= per_rank_bytes), set())
-    return "fc_ll" if lower == upper == {"fc_ll"} else "auto"
+    if lower == upper == {"fc_ll"}:
+        return "fc_ll"
+    if lower == upper == {"fc_simple"}:
+        return "fc_simple"
+    return "auto"
 
 
 def _ll_link_startup_us(profile: HardwareProfile) -> float:
@@ -198,7 +211,7 @@ def estimate_comm_stage_us(
     if execution_scope not in {"standalone_event", "device_kernel"}:
         raise ValueError(f"Unsupported communication execution_scope: {execution_scope!r}")
     proto_norm = (protocol or "auto").lower()
-    if proto_norm not in {"auto", "simple", "ll", "fc_ll", "ring_ll"}:
+    if proto_norm not in {"auto", "simple", "ll", "fc_ll", "fc_simple", "ring_ll"}:
         raise ValueError(f"Unsupported communication protocol: {protocol!r}")
 
     ic = profile.interconnect
@@ -245,6 +258,11 @@ def estimate_comm_stage_us(
             (2.0 * payload_bytes) / (max(1.0, mv.sm_copy_bw_gbs) * 1e9)
         ) * 1e6
     if prim == "d2d":
+        if execution_scope == "device_kernel":
+            from .host_dma import direct_copy_activity_us
+            observed_d2d = direct_copy_activity_us(profile, "d2d", payload_bytes)
+            if observed_d2d is not None:
+                return observed_d2d
         # 模块 3.1 中 sm_copy_bw_gbs 与 d2d_runtime_bw_gbs 均按 2*payload_bytes (一读一写双边 HBM 流量) 标定；
         # Runtime SDMA 拷贝含固定描述符/引擎底噪，小包受在途窗口饱和度调制，大块收敛至实测双边带宽
         sdma_base_us = max(
@@ -364,7 +382,15 @@ def estimate_comm_stage_us(
             ) * 1e6
 
         if nodes <= 1:
-            if proto_norm == "simple":
+            if proto_norm == "fc_simple" and w == 2 and prim in {"allreduce", "allgather"}:
+                peer_payload = payload_bytes if prim == "allreduce" else payload_bytes / w
+                ag_base, ag_net_bw = _resolve_collective_base_and_net_bw(
+                    ic, "allgather", w, peer_payload * w
+                )
+                return max(profile.quota.launch_overhead_graph_us, ag_base - host_event_gap) + (
+                    (peer_payload * w) / (max(ag_net_bw, 0.1) * 1e9)
+                ) * 1e6
+            if proto_norm in {"simple", "fc_simple"}:
                 return simple_dev_us
             intra_n = float(max(2, min(w, rpn)))
             ring_hops = max(1.0, intra_n - 1.0)

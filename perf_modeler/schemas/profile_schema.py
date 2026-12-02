@@ -250,6 +250,14 @@ class HardwareProfile:
             if a < grid_ctas < b:
                 return {"estimate_us":u+(v-u)*(grid_ctas-a)/(b-a), "source":"interpolated_between_measured_grids",
                         "block_threads":block_threads, "grid_ctas":grid_ctas, "observations":[[a,u],[b,v]]}
+        if points and grid_ctas > points[-1][0]:
+            grid, value = points[-1]
+            return {"estimate_us": value, "source": "clamped_at_max_measured_grid",
+                    "block_threads": block_threads, "grid_ctas": grid_ctas, "observations": [[grid, value]]}
+        if points and grid_ctas < points[0][0]:
+            grid, value = points[0]
+            return {"estimate_us": value, "source": "clamped_at_min_measured_grid",
+                    "block_threads": block_threads, "grid_ctas": grid_ctas, "observations": [[grid, value]]}
         prior = (self.supplement or {}).get("native_activity_envelope", {})
         return {"estimate_us":prior.get("empty_kernel_body_us", 0.0),
                 "source":"profile_typical_empty_activity" if "empty_kernel_body_us" in prior else "unmeasured",

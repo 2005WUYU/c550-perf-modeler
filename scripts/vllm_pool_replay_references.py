@@ -629,6 +629,414 @@ def _attach_eval_98990(references, bindings, load_report):
             references[cid] = dict(scope=scope_text, replays=[replay_entry])
 
 
+def _attach_eval_98991(references, bindings, load_report):
+    rname = "eval-98991"
+    rpath = ROOT / "build/operator_rounds" / f"{rname}.json"
+    if not rpath.exists():
+        return
+    data = json.loads(rpath.read_bytes())
+    by_key = {}
+    for case in data.get("replay_cases", []):
+        if case.get("family") != "dense_gemm":
+            continue
+        kind = case["extra"].get("gemm_kind", "mm")
+        ins = case["inputs"]
+        a_t = ins["a"] if kind == "mm" else ins["x"]
+        b_t = ins["b"] if kind == "mm" else ins["weight"]
+        lk = (
+            kind,
+            tuple(a_t["shape"]),
+            tuple(a_t["strides"]),
+            tuple(b_t["shape"]),
+            tuple(b_t["strides"]),
+        )
+        by_key[lk] = case
+
+    if not by_key:
+        return
+
+    for cid, key in bindings.items():
+        report = load_report(key)
+        selected = report.get("selected") or {}
+        dag = selected.get("dag")
+        spec = report.get("kernel_spec") or {}
+        tensors = {t["name"]: t for t in spec.get("tensors", ())}
+        primitives = {p.get("op") for p in (spec.get("tags") or {}).get("primitive_contracts") or ()}
+        if "matmul" not in primitives:
+            continue
+
+        lk = None
+        if "x" in tensors and "weight" in tensors:
+            xt, wt = tensors["x"], tensors["weight"]
+            lk = (
+                "linear",
+                tuple(xt["shape"]),
+                tuple(xt.get("physical_strides") or ()),
+                tuple(wt["shape"]),
+                tuple(wt.get("physical_strides") or ()),
+            )
+        elif "a" in tensors and "b" in tensors:
+            at, bt = tensors["a"], tensors["b"]
+            lk = (
+                "mm",
+                tuple(at["shape"]),
+                tuple(at.get("physical_strides") or ()),
+                tuple(bt["shape"]),
+                tuple(bt.get("physical_strides") or ()),
+            )
+        case = by_key.get(lk) if lk is not None else None
+        if not case:
+            continue
+
+        strategy = selected.get("strategy") or {}
+        tiles = dict(strategy.get("tile_sizes") or ())
+        blk = int(strategy.get("block_threads") or 0)
+        me = strategy.get("movement_engine")
+        cand_map = {c["name"]: c for c in case["candidates"]}
+        chosen_cand = None
+        geom_match = False
+
+        if dag == "register_simt_contraction":
+            wr = ((selected.get("stages") or [{}])[0].get("wave_reduction")) or {}
+            n_tile = int(wr.get("n_tile") or next((int(v) for k, v in tiles.items() if k.startswith("N")), 0))
+            sw = int(wr.get("subwave_lanes") or 0)
+            np = int(wr.get("n_per_subwave") or 0)
+            cname = f"simt_n{n_tile}_b{blk}_sw{sw}_np{np}"
+            if cname in cand_map:
+                chosen_cand = cand_map[cname]
+                geom_match = True
+        elif dag == "unfused_eager" and me == "bsm_direct":
+            m_tile = next((int(v) for k, v in tiles.items() if k.startswith("M")), 0)
+            n_tile = next((int(v) for k, v in tiles.items() if k.startswith("N")), 0)
+            k_tile = next((int(v) for k, v in tiles.items() if k.startswith("K")), 0)
+            stg = int(strategy.get("pipeline_stages") or 0)
+            sk = int(strategy.get("split_k") or 1)
+            cname = (
+                f"bsm_{m_tile}x{n_tile}x{k_tile}_b{blk}_s{stg}"
+                if sk == 1
+                else f"bsm_{m_tile}x{n_tile}x{k_tile}_sk{sk}"
+            )
+            if cname in cand_map:
+                chosen_cand = cand_map[cname]
+                geom_match = True
+
+        existing = references.get(cid)
+        if existing and any(t.get("geometry_matches") for t in existing.get("replays", ())) and not geom_match:
+            continue
+        if not chosen_cand or not geom_match:
+            continue
+
+        rank = 1 + sum(
+            c["correct"] and c["median_us"] < chosen_cand["median_us"] for c in case["candidates"]
+        )
+        replay_entry = dict(
+            round=rname,
+            case_id=case["case_id"],
+            geometry_matches=True,
+            precision_verified=bool(chosen_cand["correct"]),
+            rank=rank,
+            candidate_us=chosen_cand["median_us"],
+            native_replay_us=case["native_replay_us"],
+            matched_calls=1,
+        )
+        scope_text = "98991 轮同形状同布局 C550 独立配对实测（64 MiB L2 清空）：按严格策略几何匹配对照原生耗时与精度校验。"
+        references[cid] = dict(scope=scope_text, replays=[replay_entry])
+
+
+def _tensor_matches(tensor_rec, shape, dtype, strides=None):
+    if not tensor_rec:
+        return False
+    if list(tensor_rec.get("shape") or ()) != list(shape):
+        return False
+    if dtype is not None and tensor_rec.get("dtype") != dtype:
+        return False
+    if strides is not None and list(tensor_rec.get("physical_strides") or ()) != list(strides):
+        return False
+    return True
+
+
+def _eval93_contract_key(case):
+    fam = case.get("family")
+    meta = case.get("meta") or {}
+    if fam == "kv_cache_write":
+        return (
+            "kv",
+            meta["tokens"],
+            meta["heads"],
+            meta["page_size"],
+            meta["width"],
+            tuple(meta["key_strides"]),
+            tuple(meta["value_strides"]),
+            tuple(meta["cache_strides"]),
+        )
+    if fam == "index_2d":
+        return ("idx2d", meta["rows_src"], meta["cols"], meta["rows_out"], meta.get("dtype", "bf16"))
+    if fam == "index_1d":
+        return ("idx1d", meta["len_src"], meta["len_out"], meta["dtype"])
+    if fam in {"rms_norm_pack4", "silu_and_mul"}:
+        ins = meta["contract"]["inputs"]
+        return (fam, tuple(ins["x"]["shape"]), tuple(ins["x"]["strides"]), tuple(ins["out"]["shape"]), tuple(ins["out"]["strides"]))
+    if fam == "fused_add_rms_norm":
+        return ("fused_rms", meta["rows"], meta["cols"])
+    if fam == "fill_bool":
+        return ("fill_bool", meta["n"])
+    if fam == "cumsum_i32":
+        return ("cumsum_i32", meta["n"])
+    if fam == "fill_i32":
+        return ("fill_i32", case["op"] == "aten::new_ones", meta["n"])
+    return None
+
+
+def _report_eval93_key(selected, tensors, primitives):
+    dag = selected.get("dag")
+    if dag == "masked_indexed_writes" and {"gather", "ge", "indexed_assignment"} <= primitives:
+        kt, vt, ct, st = tensors.get("key"), tensors.get("value"), tensors.get("cache"), tensors.get("slots")
+        if kt and vt and ct and st and len(kt.get("shape") or ()) == 3 and len(ct.get("shape") or ()) == 4:
+            return (
+                "kv",
+                kt["shape"][0],
+                kt["shape"][1],
+                ct["shape"][2],
+                kt["shape"][2],
+                tuple(kt.get("physical_strides") or ()),
+                tuple(vt.get("physical_strides") or ()),
+                tuple(ct.get("physical_strides") or ()),
+            )
+    if dag in {"fused_kernel", "output_fused_pointwise"} and {"gather", "lt", "where"} <= primitives and "x0" in tensors and "x1" in tensors and "out" in tensors:
+        x0, x1, ot = tensors["x0"], tensors["x1"], tensors["out"]
+        if len(x0.get("shape") or ()) == 2 and len(ot.get("shape") or ()) == 2 and x0.get("physical_strides") == [x0["shape"][1], 1]:
+            return ("idx2d", x0["shape"][0], x0["shape"][1], x1["shape"][0], x0.get("dtype"))
+        if len(x0.get("shape") or ()) == 1 and len(ot.get("shape") or ()) == 1:
+            return ("idx1d", x0["shape"][0], ot["shape"][0], x0.get("dtype"))
+    if dag == "row_resident_epilogue" and "rsqrt" in primitives:
+        if "residual" not in tensors and "x" in tensors and "out" in tensors and "weight" in tensors:
+            xt, ot, wt = tensors["x"], tensors["out"], tensors["weight"]
+            if xt.get("dtype") == "bf16" and ot.get("dtype") == "bf16" and list(wt.get("shape") or ()) == [128]:
+                return (
+                    "rms_norm_pack4",
+                    tuple(xt["shape"]),
+                    tuple(xt.get("physical_strides") or ()),
+                    tuple(ot["shape"]),
+                    tuple(ot.get("physical_strides") or ()),
+                )
+        if "residual" in tensors and "x" in tensors and "weight" in tensors:
+            xt, rt = tensors["x"], tensors["residual"]
+            if len(xt.get("shape") or ()) == 2 and xt.get("shape") == rt.get("shape") and xt.get("dtype") == "bf16":
+                return ("fused_rms", xt["shape"][0], xt["shape"][1])
+    if dag in {"direct_destination_store", "fused_kernel"} and {"silu", "mul"} <= primitives and "x" in tensors and "out" in tensors:
+        xt, ot = tensors["x"], tensors["out"]
+        if xt.get("dtype") == "bf16" and ot.get("dtype") == "bf16":
+            return (
+                "silu_and_mul",
+                tuple(xt["shape"]),
+                tuple(xt.get("physical_strides") or ()),
+                tuple(ot["shape"]),
+                tuple(ot.get("physical_strides") or ()),
+            )
+    if dag == "unfused_eager" and primitives == {"fill_"}:
+        if "out" not in tensors and "x0" in tensors and _tensor_matches(tensors["x0"], tensors["x0"].get("shape"), "bool", [1]):
+            if len(tensors["x0"]["shape"]) == 1:
+                return ("fill_bool", tensors["x0"]["shape"][0])
+        if "out" in tensors and len(tensors["out"].get("shape") or ()) == 1 and tensors["out"].get("dtype") == "int32":
+            n = tensors["out"]["shape"][0]
+            if "x0" not in tensors:
+                return ("fill_i32", False, n)
+            if _tensor_matches(tensors["x0"], [n], "int32", [1]):
+                return ("fill_i32", True, n)
+    if dag == "unfused_eager" and "cumsum" in primitives and "x0" in tensors and "x1" in tensors:
+        if len(tensors["x0"].get("shape") or ()) == 1 and tensors["x0"].get("dtype") == "int32" and tensors["x1"].get("shape") == tensors["x0"]["shape"]:
+            return ("cumsum_i32", tensors["x0"]["shape"][0])
+    return None
+
+
+def _pick_eval93_pool_candidate(case, selected):
+    """Resolve the pool contract's exact selected strategy geometry to a measured candidate."""
+    fam = case.get("family")
+    dag = selected.get("dag")
+    if fam == "silu_and_mul":
+        if dag not in {"direct_destination_store", "fused_kernel"}:
+            return None
+    elif fam in {"index_2d", "index_1d"}:
+        if dag not in {"fused_kernel", "output_fused_pointwise"}:
+            return None
+    elif dag != case.get("selected_dag"):
+        return None
+
+    st = selected.get("strategy") or {}
+    tiles = dict(st.get("tile_sizes") or ())
+    blk = int(st.get("block_threads") or 0)
+    vec = int(st.get("vector_width_bytes") or 0)
+
+    if fam == "kv_cache_write":
+        cname = f"cand_r{int(tiles.get('rows', 0))}_h{int(tiles.get('heads', 0))}_c{int(tiles.get('columns', 0))}_b{blk}_v{vec}"
+    elif fam in {"index_2d", "fill_bool"}:
+        cname = f"cand_b{blk}_v{vec}"
+    elif fam in {"index_1d", "fused_add_rms_norm", "cumsum_i32", "fill_i32"}:
+        cname = f"cand_b{blk}"
+    elif fam == "rms_norm_pack4":
+        cname = f"cand_r{int(tiles.get('rows', 0))}_b{blk}"
+    elif fam == "silu_and_mul":
+        cname = f"cand_v{vec}_b{blk}"
+    else:
+        return None
+
+    cand_map = {c["name"]: c for c in case.get("candidates", ())}
+    return cand_map.get(cname)
+
+
+def _attach_eval_98993(references, bindings, load_report):
+    rname = "eval-98993"
+    rpath = ROOT / "build/operator_rounds" / f"{rname}.json"
+    if not rpath.exists():
+        return
+    data = json.loads(rpath.read_bytes())
+    by_key = {}
+    for case in data.get("replay_cases", []):
+        if case.get("is_unseen"):
+            continue
+        ck = _eval93_contract_key(case)
+        if ck is not None:
+            by_key[ck] = case
+    if not by_key:
+        return
+
+    for cid, key in bindings.items():
+        report = load_report(key)
+        selected = report.get("selected") or {}
+        spec = report.get("kernel_spec") or {}
+        tensors = {t["name"]: t for t in spec.get("tensors", ())}
+        primitives = {p.get("op") for p in (spec.get("tags") or {}).get("primitive_contracts") or ()}
+        rk = _report_eval93_key(selected, tensors, primitives)
+        case = by_key.get(rk) if rk is not None else None
+        if not case:
+            continue
+        chosen = _pick_eval93_pool_candidate(case, selected)
+        if not chosen:
+            continue
+
+        existing = references.get(cid)
+        if existing and any(t.get("geometry_matches") for t in existing.get("replays", ())):
+            continue
+
+        rank = 1 + sum(
+            c["correct"] and c["median_us"] < chosen["median_us"] for c in case.get("candidates", ())
+        )
+        replay_entry = dict(
+            round=rname,
+            case_id=case["case_id"],
+            geometry_matches=True,
+            precision_verified=bool(chosen.get("correct", False)),
+            rank=rank,
+            candidate_us=float(chosen["median_us"]),
+            native_replay_us=float(case["native_replay_us"]),
+            matched_calls=1,
+        )
+        scope_text = "98993 轮同形状同布局 C550 独立配对白盒实测（64 MiB L2 清空）：按严格策略几何匹配与数值校验对照原生耗时。"
+        references[cid] = dict(scope=scope_text, replays=[replay_entry])
+
+
+def _attach_eval_98994(references, bindings, load_report):
+    rname = "eval-98994"
+    rpath = ROOT / "build/operator_rounds" / f"{rname}.json"
+    if not rpath.exists():
+        return
+    data = json.loads(rpath.read_bytes())
+    by_key = {}
+    for case in data.get("replay_cases", []):
+        if case.get("is_unseen"):
+            continue
+        fam = case.get("family")
+        meta = case.get("meta") or {}
+        if fam == "moe_sum":
+            by_key[("moe_sum", int(meta["m"]), int(meta["k"]), int(meta["d"]))] = case
+        elif fam == "fill_bool":
+            by_key[("fill_bool", int(meta["n"]))] = case
+        elif fam == "index_2d":
+            by_key[("index_2d", int(meta["rows_src"]), int(meta["cols"]), int(meta["rows_out"]))] = case
+    if not by_key:
+        return
+
+    for cid, key in bindings.items():
+        report = load_report(key)
+        selected = report.get("selected") or {}
+        dag = selected.get("dag")
+        st = selected.get("strategy") or {}
+        tiles = dict(st.get("tile_sizes") or ())
+        blk = int(st.get("block_threads") or 0)
+        vec = int(st.get("vector_width_bytes") or 0)
+        spec = report.get("kernel_spec") or {}
+        tensors = {t["name"]: t for t in spec.get("tensors", ())}
+        primitives = {p.get("op") for p in (spec.get("tags") or {}).get("primitive_contracts") or ()}
+
+        case = None
+        cname = None
+        allow_override = False
+        if dag in {"direct_destination_store", "fused_kernel"} and {"cast", "sum"} <= primitives and "x" in tensors and "out" in tensors:
+            xt, ot = tensors["x"], tensors["out"]
+            x_sh = xt.get("shape") or ()
+            o_sh = ot.get("shape") or ()
+            if (
+                len(x_sh) == 3
+                and len(o_sh) == 2
+                and xt.get("dtype") == "bf16"
+                and ot.get("dtype") == "bf16"
+                and x_sh[0] == o_sh[0]
+                and x_sh[2] == o_sh[1]
+            ):
+                m_dim, k_dim, d_dim = int(x_sh[0]), int(x_sh[1]), int(x_sh[2])
+                p0_tile = next((int(v) for ax_n, v in tiles.items() if ax_n.startswith("P0_")), 0)
+                if p0_tile == 1:
+                    case = by_key.get(("moe_sum", m_dim, k_dim, d_dim))
+                    col_tile = next((int(v) for ax_n, v in tiles.items() if ax_n.startswith("P2_")), int(tiles.get(f"P1_{d_dim}", 0)))
+                    cname = f"cand_c{col_tile}_b{blk}_v{vec}"
+                    allow_override = True
+        elif dag == "unfused_eager" and primitives == {"fill_"} and "out" not in tensors and "x0" in tensors:
+            x0 = tensors["x0"]
+            if _tensor_matches(x0, x0.get("shape"), "bool", [1]) and len(x0.get("shape") or ()) == 1:
+                case = by_key.get(("fill_bool", int(x0["shape"][0])))
+                cname = f"cand_b{blk}_v{vec}"
+                allow_override = True
+        elif dag in {"fused_kernel", "output_fused_pointwise"} and {"gather", "lt", "where"} <= primitives and "x0" in tensors and "x1" in tensors and "out" in tensors:
+            x0, x1, ot = tensors["x0"], tensors["x1"], tensors["out"]
+            x0_sh = x0.get("shape") or ()
+            ot_sh = ot.get("shape") or ()
+            if (
+                len(x0_sh) == 2
+                and len(ot_sh) == 2
+                and x0.get("dtype") == "bf16"
+                and x0.get("physical_strides") == [x0_sh[1], 1]
+            ):
+                case = by_key.get(("index_2d", int(x0_sh[0]), int(x0_sh[1]), int(x1["shape"][0])))
+                cname = f"cand_b{blk}_v{vec}"
+                allow_override = True
+
+        if not case or not cname:
+            continue
+        chosen = next((c for c in case.get("candidates", ()) if c["name"] == cname), None)
+        if not chosen:
+            continue
+
+        existing = references.get(cid)
+        if not allow_override and existing and any(t.get("geometry_matches") for t in existing.get("replays", ())):
+            continue
+
+        rank = 1 + sum(
+            c["correct"] and c["median_us"] < chosen["median_us"] for c in case.get("candidates", ())
+        )
+        replay_entry = dict(
+            round=rname,
+            case_id=case["case_id"],
+            geometry_matches=True,
+            precision_verified=bool(chosen.get("correct", False)),
+            rank=rank,
+            candidate_us=float(chosen["median_us"]),
+            native_replay_us=float(case["native_replay_us"]),
+            matched_calls=1,
+        )
+        scope_text = "98994 轮同形状同布局 C550 独立配对白盒实测（64 MiB L2 清空）：按严格策略几何匹配与 FP32 累加数值校验对照原生耗时。"
+        references[cid] = dict(scope=scope_text, replays=[replay_entry])
+
+
 def replay_references(directory):
     bindings = json.loads((directory/"bindings.json").read_bytes())
     kv_round = "kv-slot-service-98973"
@@ -686,6 +1094,9 @@ def replay_references(directory):
     _attach_fused_micro_98988(references, bindings, load_report)
     _attach_eval_98989(references, bindings, load_report)
     _attach_eval_98990(references, bindings, load_report)
+    _attach_eval_98991(references, bindings, load_report)
+    _attach_eval_98993(references, bindings, load_report)
+    _attach_eval_98994(references, bindings, load_report)
     return references
 
 

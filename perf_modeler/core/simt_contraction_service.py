@@ -91,7 +91,10 @@ def simt_contraction_service(program, strategy, occupancy, profile):
         if ldg16_pts:
             active_w_per_cu = min(float(bcu * waves_cta), waves_cta * grid / float(max(1, act_cu)))
             chip_rate, _ = _load_rate(ldg16_pts, active_w_per_cu)
-            t_ldg = (total_wave_reqs / (max(1e-6, chip_rate) * act_cu_frac)) * imbal
+            t_ldg = (
+                (total_wave_reqs / (max(1e-6, chip_rate) * act_cu_frac)) * imbal
+                + mem_p.l2_hit_latency_ns / 1000.0
+            )
         else:
             t_ldg = 0.0
 

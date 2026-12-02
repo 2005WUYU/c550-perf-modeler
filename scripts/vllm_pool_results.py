@@ -67,11 +67,26 @@ FIVE_CATEGORY_LABELS = {
     "cat4_non_strategy_limit": ("类别4", "P<N误差≤15%未超实测非策略原因", True),
     "cat5a_wrong_prediction": ("类别5A", "预测失败 (策略/误差>15%或待写核)", False),
     "cat5b_unmodeled": ("类别5B", "尚未建模 (无点预测)", False),
+    "excluded_host_dma": ("范围外 · PCIe搬运", "PCIe HtoD/DtoH/HtoA 主机显存拷贝（已标记排除，留待通信专项拟合）", False),
 }
+
+
+def is_host_dma_transfer(record):
+    """Identify host-device PCIe DMA transfers outside single-GPU kernel compute scope."""
+    native_sym = (record.get("native_symbol") or "").strip()
+    return native_sym.startswith(("Memcpy HtoD", "Memcpy DtoH", "Memcpy HtoA"))
 
 
 def classify_pool_row(record):
     """Classify a single GPU contract row under the unified 5-category standard."""
+    if is_host_dma_transfer(record):
+        record["scope_excluded"] = True
+        record["scope_exclusion_reason"] = "host_pcie_dma_transfer"
+        record["category"] = "excluded_host_dma"
+        record["pending_faster_verify"] = False
+        return
+    record["scope_excluded"] = False
+
     op = record["op"]
     p_us = record["current_us"]
     n_us = record["native_us"]
@@ -152,14 +167,18 @@ def classify_pool_row(record):
 
 
 def summarize_five_categories(rows):
-    total = len(rows)
-    total_calls = sum(r["calls"] for r in rows)
+    in_scope = [r for r in rows if not r.get("scope_excluded")]
+    excluded = [r for r in rows if r.get("scope_excluded")]
+    total = len(in_scope)
+    total_calls = sum(r["calls"] for r in in_scope)
+    raw_total = len(rows)
+    raw_total_calls = sum(r["calls"] for r in rows)
     categories = []
     accurate_count = 0
     accurate_calls = 0
     for key in FIVE_CATEGORY_ORDER:
         code, short, is_acc = FIVE_CATEGORY_LABELS[key]
-        sub = [r for r in rows if r["category"] == key]
+        sub = [r for r in in_scope if r["category"] == key]
         sub_calls = sum(r["calls"] for r in sub)
         aes = [r["abs_us"] for r in sub if r["abs_us"] is not None]
         apes = [r["ape_pct"] for r in sub if r["ape_pct"] is not None]
@@ -183,14 +202,39 @@ def summarize_five_categories(rows):
             row["pending_faster_contracts"] = len(pending)
             row["pending_faster_calls"] = sum(r["calls"] for r in pending)
         categories.append(row)
+
+    excluded_categories = []
+    if excluded:
+        ex_code, ex_short, ex_acc = FIVE_CATEGORY_LABELS["excluded_host_dma"]
+        ex_calls = sum(r["calls"] for r in excluded)
+        ex_aes = [r["abs_us"] for r in excluded if r["abs_us"] is not None]
+        ex_apes = [r["ape_pct"] for r in excluded if r["ape_pct"] is not None]
+        excluded_categories.append({
+            "key": "excluded_host_dma",
+            "code": ex_code,
+            "short": ex_short,
+            "is_accurate": ex_acc,
+            "contracts": len(excluded),
+            "pct": round(100.0 * len(excluded) / raw_total, 2) if raw_total else 0.0,
+            "calls": ex_calls,
+            "calls_pct": round(100.0 * ex_calls / raw_total_calls, 2) if raw_total_calls else 0.0,
+            "median_abs_us": round(statistics.median(ex_aes), 3) if ex_aes else None,
+            "median_ape_pct": round(statistics.median(ex_apes), 2) if ex_apes else None,
+        })
+
     return {
         "total_contracts": total,
         "total_calls": total_calls,
+        "raw_total_contracts": raw_total,
+        "raw_total_calls": raw_total_calls,
+        "excluded_host_dma_contracts": len(excluded),
+        "excluded_host_dma_calls": sum(r["calls"] for r in excluded),
         "accurate_contracts": accurate_count,
         "accurate_pct": round(100.0 * accurate_count / total, 2) if total else 0.0,
         "accurate_calls": accurate_calls,
         "accurate_calls_pct": round(100.0 * accurate_calls / total_calls, 2) if total_calls else 0.0,
         "categories": categories,
+        "excluded_categories": excluded_categories,
     }
 
 
@@ -205,6 +249,7 @@ def describe(rows, label):
         "accurate_five_cat": sum(FIVE_CATEGORY_LABELS[r["category"]][2] for r in rows),
         "cat2_count": sum(r["category"] == "cat2_faster_verified" for r in rows),
         "pending_faster_count": sum(bool(r.get("pending_faster_verify")) for r in rows),
+        "excluded_host_dma_count": sum(bool(r.get("scope_excluded")) for r in rows),
         "median_abs": statistics.median(aes) if aes else None,
         "median_ape": statistics.median(apes) if apes else None,
     }

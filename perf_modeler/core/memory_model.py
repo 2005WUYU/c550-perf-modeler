@@ -248,6 +248,14 @@ def evaluate_memory_subsystem_duration(
         (max(1, tiles_d.get(an, 1)) for an in stage.active_axes if an not in red_names_set),
         start=1,
     )
+    if (
+        stage.kind == StageKind.SIMT_LOOP
+        and not strategy.axis_vector_elements
+        and not any(an in red_names_set for an in stage.active_axes)
+        and par_tile_elems >= 1
+    ):
+        active_lanes_per_cta = min(active_lanes_per_cta, par_tile_elems)
+        active_waves_chip = n_conc_blocks * max(1, math.ceil(active_lanes_per_cta / q.wave_size))
 
     is_standalone_prim = is_stage_standalone_kernel(dag, stage, strategy, force_unfused_stages)
 

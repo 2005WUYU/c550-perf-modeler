@@ -1,6 +1,7 @@
 """Wave-level issue and finite buffer occupancy for a tiled matrix contraction."""
 import math
 from collections import Counter
+from dataclasses import replace
 from itertools import product
 from functools import lru_cache
 
@@ -301,14 +302,22 @@ def panel_group_service(ledger, profile, waves, full_panels, ns_per_panel, empty
     operand_us = ledger.get("shared_operand_issue", {}).get("one_cta_service_us", 0.0)
     # The isolated producer exposes extra line lookups. In a complete CTA they
     # can overlap address and issue work. Keep the serial limit as a diagnostic.
-    producer_us = max(transfer_us, extra_us)
-    consumer_us = max(operand_us, dependency_us)
-    if schedule["schedule"] == "single_bank_groups" or schedule["shared_slots"] == 1:
-        # Reads of this group's shared operands must finish before the only
-        # bank can be overwritten. MMA can run while those reads complete.
+    cohort = ledger.get("producer_cohort_service")
+    producer_us = max(transfer_us, extra_us, cohort["grid_service_us"] if cohort else 0.0)
+    if ledger.get("mma_waves_per_cta", 2) == 1 and waves > 1:
+        eta_smem = max(
+            0.0, min(1.0, profile.compute.co_issue_eta_same_wave.get("mma__shared_load", 0.70))
+        )
+        consumer_us = max(operand_us, dependency_us) + (1.0 - eta_smem) * min(operand_us, dependency_us)
         elapsed_us = producer_us + consumer_us
     else:
-        elapsed_us = max(producer_us, consumer_us)
+        consumer_us = max(operand_us, dependency_us)
+        if schedule["schedule"] == "single_bank_groups" or schedule["shared_slots"] == 1:
+            # Reads of this group's shared operands must finish before the only
+            # bank can be overwritten. MMA can run while those reads complete.
+            elapsed_us = producer_us + consumer_us
+        else:
+            elapsed_us = max(producer_us, consumer_us)
     return dict(full_panels=full_panels, calibrated_cadence_panels=measured_panels,
                 producer_baseline_us=transfer_us, extra_row_phase_lines=extra_lines,
                 row_phase_service_us=extra_us, serial_producer_limit_us=transfer_us + extra_us,
@@ -482,6 +491,27 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
     # A direct global-to-shared load owns its destination slot until the consumer
     # releases it. Register-prefetched kernels can have another independent window.
     # Limit only a known direct mover or a compiled buffering contract.
+    if k_panels > 1 and staged and not compiled and strategy.movement_engine == MovementEngine.LDG_STS:
+        if (ledger["mma_waves_per_cta"] < waves
+                or strategy.wait_policy == WaitPolicy.IMMEDIATE
+                or strategy.pipeline_stages == 1):
+            shadow_stages = strategy.pipeline_stages
+            shadow_group = (2 if (shadow_stages >= 4 and strategy.wait_policy == WaitPolicy.DEFERRED) else 1)
+            shadow = matrix_issue_ledger(
+                unit,
+                replace(
+                    strategy,
+                    movement_engine=MovementEngine.BSM_DIRECT,
+                    vector_width_bytes=16,
+                    pipeline_stages=shadow_stages,
+                    panel_group_size=shadow_group,
+                ),
+                occ, profile, par_axes, red_axis, traffic, k_panels,
+                spec=spec, dag=dag, stage=stage, unfused=unfused, sustained=sustained, compiled=compiled,
+            )
+            ledger["panel_window_service_us"] = max(
+                ledger["panel_window_service_us"], shadow["panel_window_service_us"]
+            )
     if k_panels > 1 and staged and (direct or compiled):
         slots = (compiled["buffered_panels"] if compiled else
                  strategy.pipeline_stages if strategy.wait_policy == WaitPolicy.DEFERRED else 1)
@@ -507,6 +537,17 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
             slots = group
         reads_total = traffic.hbm_read_bytes + traffic.l2_only_bytes
         hbm_fraction = traffic.hbm_read_bytes / reads_total if reads_total else 0.0
+        concurrent_ctas = max(1, occ.active_cu_count * occ.blocks_per_cu_residency)
+        wave1_fraction = min(1.0, concurrent_ctas / max(1, occ.grid_blocks))
+        padded_rows = math.ceil(tm / hm) * hm + math.ceil(tn / hn) * hn
+        padded_reqs = (
+            math.ceil(padded_rows * (tk // 8) / profile.quota.wave_size)
+            if (tk % 8 == 0 and full_bsm_reads > 0)
+            else 0
+        )
+        ledger["cold_hbm_read_fraction"] = hbm_fraction
+        ledger["first_wave_cta_fraction"] = wave1_fraction
+        ledger["padded_full_panel_bsm_wave_requests"] = padded_reqs
         latency = (hbm_fraction * profile.memory.hbm_zero_load_latency_ns
                    + (1.0 - hbm_fraction) * profile.memory.l2_hit_latency_ns)
         # The cache-hit latency describes a register load. The cooperative BSM
@@ -546,7 +587,7 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
             # Unlike the wait latency, producer issue work continues in both
             # schedules. Only use the 16 B, complete hot panels present in the
             # calibration. Tail and DRAM work still use the existing paths.
-            times = _panel_probe_times(windows, waves, full_bsm_reads)
+            times = _panel_probe_times(windows, waves, max(full_bsm_reads, padded_reqs))
             if times:
                 full = (k_per_split + int(extra > 0)) // tk
                 panels = full * (1.0-hbm_fraction)
@@ -577,6 +618,46 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
                             ledger["panel_group_service"] = combined
                             ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"],
                                                                     combined["one_cta_us"])
+        if (direct and not compiled and "producer_schedule" in ledger
+                and "producer_cohort_service" in ledger and "panel_group_service" not in ledger):
+            prod = ledger["producer_cohort_service"]["grid_service_us"]
+            sh_op = ledger.get("shared_operand_issue", {}).get("one_cta_service_us", 0.0)
+            clock = (profile.quota.active_clock_mhz_sustained if sustained
+                     else profile.quota.active_clock_mhz_burst)
+            dep_us = longest_accumulator * unit.true_latency_ticks / clock
+            sched = ledger["producer_schedule"]
+            if ledger.get("mma_waves_per_cta", 2) == 1 and waves > 1:
+                eta_smem = max(
+                    0.0, min(1.0, profile.compute.co_issue_eta_same_wave.get("mma__shared_load", 0.70))
+                )
+                cons = max(sh_op, dep_us) + (1.0 - eta_smem) * min(sh_op, dep_us)
+                ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"], prod + cons)
+            elif sched["schedule"] == "single_bank_groups" or sched["shared_slots"] == 1:
+                ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"], prod + max(sh_op, dep_us))
+        if (direct and not compiled
+                and (strategy.wait_policy == WaitPolicy.IMMEDIATE or strategy.pipeline_stages == 1)):
+            shadow = matrix_issue_ledger(
+                unit,
+                replace(
+                    strategy,
+                    vector_width_bytes=16,
+                    pipeline_stages=2,
+                    panel_group_size=1,
+                    wait_policy=WaitPolicy.DEFERRED,
+                ),
+                occ, profile, par_axes, red_axis, traffic, k_panels,
+                spec=spec, dag=dag, stage=stage, unfused=unfused, sustained=sustained, compiled=compiled,
+            )
+            sh_op = ledger.get("shared_operand_issue", {}).get("one_cta_service_us", 0.0)
+            clock = (profile.quota.active_clock_mhz_sustained if sustained
+                     else profile.quota.active_clock_mhz_burst)
+            dep_us = max(0, longest_accumulator - k_panels) * unit.true_latency_ticks / clock
+            cohort_us = (shadow.get("producer_cohort_service") or {}).get("grid_service_us", 0.0)
+            ledger["panel_window_service_us"] = max(
+                ledger["panel_window_service_us"],
+                shadow["panel_window_service_us"],
+                cohort_us + max(sh_op, dep_us),
+            )
     if not compiled:
         from .matrix_output import output_store_ledger
         stores = output_store_ledger(spec, dag, stage, strategy, profile, unit, par_axes, occ, unfused=unfused)

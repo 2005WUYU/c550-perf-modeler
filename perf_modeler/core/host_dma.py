@@ -25,6 +25,23 @@ def interpolate_activity(points, payload_bytes):
     return left + (duration - left) * (payload_bytes - lo) / (size - lo)
 
 
+def direct_copy_activity_us(profile, primitive, size):
+    """Interpolate measured direct same-stream D2D DMA activity and extrapolate smoothly by bandwidth."""
+    if primitive != "d2d":
+        return None
+    points = (profile.supplement or {}).get("d2d_direct_activity", {}).get("points", ())
+    if not points:
+        return None
+    if size <= 0:
+        return 0.0
+    measured = interpolate_activity(points, size)
+    if measured is not None:
+        return measured
+    max_b, max_t = points[-1]
+    bw_gbs = max(1.0, float(profile.movement.d2d_runtime_bw_gbs))
+    return float(max_t) + (2.0 * float(size - max_b)) / (bw_gbs * 1000.0)
+
+
 def graph_copy_activity_us(profile, primitive, size):
     if primitive == "d2d":
         points = (profile.supplement or {}).get("d2d_graph_activity", {}).get("points", ())
