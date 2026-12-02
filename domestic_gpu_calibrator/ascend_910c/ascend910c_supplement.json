@@ -1,0 +1,98 @@
+{
+  "contig_mte2_l2_read_scan": [
+    {
+      "ws_kib": 512,
+      "bw_gbs": 3117.93
+    },
+    {
+      "ws_kib": 2048,
+      "bw_gbs": 3204.56
+    },
+    {
+      "ws_kib": 8192,
+      "bw_gbs": 3199.97
+    },
+    {
+      "ws_kib": 32768,
+      "bw_gbs": 3219.75
+    },
+    {
+      "ws_kib": 65536,
+      "bw_gbs": 3224.01
+    },
+    {
+      "ws_kib": 131072,
+      "bw_gbs": 3222.27
+    },
+    {
+      "ws_kib": 163840,
+      "bw_gbs": 2979.87
+    },
+    {
+      "ws_kib": 196608,
+      "bw_gbs": 2666.0
+    },
+    {
+      "ws_kib": 262144,
+      "bw_gbs": 1903.22
+    },
+    {
+      "ws_kib": 524288,
+      "bw_gbs": 1449.19
+    }
+  ],
+  "cann_d2d_ws_scan": [
+    {
+      "ws_kib": 512,
+      "copy_rw_gbs": 158.28
+    },
+    {
+      "ws_kib": 2048,
+      "copy_rw_gbs": 507.95
+    },
+    {
+      "ws_kib": 8192,
+      "copy_rw_gbs": 2002.35
+    },
+    {
+      "ws_kib": 32768,
+      "copy_rw_gbs": 3912.48
+    },
+    {
+      "ws_kib": 65536,
+      "copy_rw_gbs": 4881.53
+    },
+    {
+      "ws_kib": 131072,
+      "copy_rw_gbs": 1276.93
+    },
+    {
+      "ws_kib": 163840,
+      "copy_rw_gbs": 1250.26
+    },
+    {
+      "ws_kib": 196608,
+      "copy_rw_gbs": 1254.21
+    },
+    {
+      "ws_kib": 262144,
+      "copy_rw_gbs": 1257.01
+    },
+    {
+      "ws_kib": 524288,
+      "copy_rw_gbs": 1266.18
+    }
+  ],
+  "active_dual_die_card_power_w": 944.0,
+  "active_dual_die_temp_c": 71.0,
+  "idle_card_power_w": 167.6,
+  "idle_card_temp_c": 43.0,
+  "triton_gather_4x1m_us": {
+    "plain": 9195.04,
+    "hot95": 1692.94
+  },
+  "triton_scatter_4x1m_us": {
+    "plain": 17963.96,
+    "hot95": 155830.4
+  }
+}

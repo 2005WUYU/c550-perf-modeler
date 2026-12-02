@@ -6,6 +6,13 @@ from .c600_fitter import (
     build_c600_calibrated_profile,
     export_c600_calibration_artifacts,
 )
+from .domestic_fitter import (
+    build_ascend_910c_calibrated_profile,
+    build_kunlun_p800_calibrated_profile,
+    build_ppu_zw810e_calibrated_profile,
+    export_domestic_calibration_artifacts,
+    strip_module6_keys,
+)
 from .fitter import (
     build_c550_calibrated_profile,
     export_c550_calibration_artifacts,

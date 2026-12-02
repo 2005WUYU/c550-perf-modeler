@@ -22,6 +22,7 @@ from .c550_harness.distributed_benchmark_runner import (
     run_benchmark_harness,
 )
 from .calibration.c600_fitter import export_c600_calibration_artifacts
+from .calibration.domestic_fitter import export_domestic_calibration_artifacts
 from .calibration.fitter import export_c550_calibration_artifacts
 from .catalog.registry import (
     generate_operator_configs,
@@ -33,12 +34,63 @@ from .schemas.kernel_schema import KernelSpec
 from .schemas.profile_schema import HardwareProfile
 from .schemas.types import Difficulty, Domain
 from .validation.c600_module6_blind_validator import run_c600_module6_blind_validation
+from .validation.domestic_module6_blind_validator import run_domestic_module6_blind_validation
 from .validation.module6_blind_validator import run_module6_blind_validation
 from .webui import serve_workbench
 
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     arch = getattr(args, "arch", "c550")
+    if arch in {"ppu", "p800", "ascend910c"}:
+        defaults = {
+            "ppu": (
+                "domestic_gpu_calibrator/ppu_zw810e/ppu_native_results.json",
+                "profiles/ppu_zw810e_raw_microprobes_m0_m5.json",
+                "profiles/ppu_zw810e_profile.json",
+                "domestic_gpu_calibrator/ppu_zw810e/ppu_lib_comm_results.json",
+                "domestic_gpu_calibrator/ppu_zw810e/ppu_supplement_results.json",
+            ),
+            "p800": (
+                "domestic_gpu_calibrator/kunlun_p800/p800_results.json",
+                "profiles/kunlun_p800_raw_microprobes_m0_m5.json",
+                "profiles/kunlun_p800_xpu3_profile.json",
+                None,
+                None,
+            ),
+            "ascend910c": (
+                "domestic_gpu_calibrator/ascend_910c/ascend910c_results.json",
+                "profiles/ascend_910c_raw_microprobes_m0_m5.json",
+                "profiles/ascend_910c_profile.json",
+                None,
+                "domestic_gpu_calibrator/ascend_910c/ascend910c_supplement.json",
+            ),
+        }
+        raw_in, def_raw_out, def_prof_out, lib_comm, sup_p = defaults[arch]
+        raw_out = args.raw_out or def_raw_out
+        prof_out = args.profile_out or def_prof_out
+        prof = export_domestic_calibration_artifacts(
+            arch=arch,
+            raw_in_path=raw_in,
+            raw_m0_m5_out_path=raw_out,
+            profile_out_path=prof_out,
+            lib_comm_path=lib_comm,
+            supplement_path=args.supplement or sup_p,
+        )
+        print(f"[OK] 已生成 {arch} 原始微探针快照 (M0~M5 物理隔离): {raw_out}")
+        print(f"[OK] 已生成 {arch} 校准档案: {prof_out} (profile_id={prof.profile_id})")
+        print("\n--- 拟合参数白盒溯源审计表 (严格限定第 0~5 模块与原生硬件微探针) ---")
+        for r in prof.fitted_records:
+            print(
+                f"  {r.param_name:42s} = {r.value:10.3f} {r.unit:13s} "
+                f"[{r.tier}] 回代MAPE={r.fit_mape_pct:5.2f}% | {r.formula_desc}"
+            )
+        gaps = (prof.supplement or {}).get("calibration_gaps", [])
+        if gaps:
+            print(f"\n--- 待补齐校准缺口 ({len(gaps)} 项) ---")
+            for g in gaps:
+                print(f"  [{g['priority']}] {g['param_path']}: {g['derivation_basis']}")
+        return 0
+
     if arch == "c600":
         raw_out = args.raw_out or "profiles/c600_raw_microprobes_m0_m5.json"
         profile_out = args.profile_out or "profiles/c600_xcore1600_profile.json"
@@ -88,6 +140,56 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 
 def _cmd_blind_validate(args: argparse.Namespace) -> int:
     arch = getattr(args, "arch", "c550")
+    if arch in {"ppu", "p800", "ascend910c"}:
+        map_cfg = {
+            "ppu": (
+                "profiles/ppu_zw810e_profile.json",
+                "domestic_gpu_calibrator/ppu_zw810e/ppu_native_results.json",
+                "domestic_gpu_calibrator/ppu_zw810e/ppu_lib_comm_results.json",
+                None,
+                "平头哥 PPU-ZW810E 第 6 模块严格盲测验证报告",
+            ),
+            "p800": (
+                "profiles/kunlun_p800_xpu3_profile.json",
+                "domestic_gpu_calibrator/kunlun_p800/p800_results.json",
+                None,
+                None,
+                "昆仑芯 P800 (KL3/XPU3) 第 6 模块严格盲测验证报告",
+            ),
+            "ascend910c": (
+                "profiles/ascend_910c_profile.json",
+                "domestic_gpu_calibrator/ascend_910c/ascend910c_results.json",
+                None,
+                "domestic_gpu_calibrator/ascend_910c/ascend910c_supplement.json",
+                "华为昇腾 910C (Ascend910_9382) 第 6 模块严格盲测验证报告",
+            ),
+        }
+        def_prof, raw_full, lib_c, sup_f, title = map_cfg[arch]
+        prof = HardwareProfile.load_json(args.profile or def_prof)
+        res = run_domestic_module6_blind_validation(prof, raw_full, lib_c, sup_f)
+        print("================================================================")
+        print(f" {title} (Profile: {prof.profile_id})")
+        print("================================================================")
+        print(
+            f" 定量耗时预测 ({res['num_latency_cases']} 组) : "
+            f"MAPE = {res['mape_pct']:.2f}% | MdAPE = {res['mdape_pct']:.2f}% | "
+            f"Spearman rho = {res['spearman_rho']:.4f}"
+        )
+        print(
+            f" 策略翻转与排序保序 ({res['num_flip_checks']} 组) : "
+            f"胜负判别准确率 = {res['flip_accuracy_pct']:.2f}%"
+        )
+        print("----------------------------------------------------------------")
+        for f in res["flip_checks"]:
+            tag = "PASS" if f["correct"] else "FAIL"
+            print(f" [{tag}] {f['case']:38s} | {f['detail']}")
+        if args.json_out:
+            os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
+            with open(args.json_out, "w", encoding="utf-8") as fp:
+                json.dump(res, fp, indent=2, ensure_ascii=False)
+            print(f"\n[OK] 盲测完整明细已保存至: {args.json_out}")
+        return 0 if res["flip_accuracy_pct"] >= 90.0 else 1
+
     profile_path = args.profile
     if profile_path is None:
         profile_path = "profiles/c600_xcore1600_profile.json" if arch == "c600" else "profiles/c550_xcore1002_profile.json"
@@ -416,7 +518,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     c_cal = sub.add_parser("calibrate", help="从第 0~5 模块微探针原始值拟合生成硬件 Profile")
-    c_cal.add_argument("--arch", choices=["c550", "c600"], default="c550", help="目标硬件架构家族")
+    c_cal.add_argument("--arch", choices=["c550", "c600", "ppu", "p800", "ascend910c"], default="c550", help="目标硬件架构家族")
     c_cal.add_argument("--raw-out", default=None, help="原始微探针 JSON 输出路径")
     c_cal.add_argument("--profile-out", default=None, help="硬件校准档案输出路径")
     c_cal.add_argument("--supplement", default=None, help="单节点或合并后的 C550 原生补测微探针 JSON")
@@ -426,7 +528,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     c_cal.set_defaults(func=_cmd_calibrate)
 
     c_val = sub.add_parser("blind-validate", help="在第 6 模块隔离实测数据上执行防过拟合盲测")
-    c_val.add_argument("--arch", choices=["c550", "c600"], default="c550", help="目标盲测架构")
+    c_val.add_argument("--arch", choices=["c550", "c600", "ppu", "p800", "ascend910c"], default="c550", help="目标盲测架构")
     c_val.add_argument("--profile", default=None, help="待验证硬件校准档案路径")
     c_val.add_argument("--json-out", default=None, help="盲测结果 JSON 输出路径")
     c_val.set_defaults(func=_cmd_blind_validate)

@@ -1,0 +1,398 @@
+{
+  "single_gpu": {
+    "gemm_fp16_square_fwd": {
+      "512": {
+        "event_us": 18.16,
+        "p95_us": 152.16,
+        "wall_us": 29.499,
+        "rounds": 11,
+        "event_tflops": 14.78,
+        "wall_tflops": 9.1
+      },
+      "1024": {
+        "event_us": 35.84,
+        "p95_us": 39.32,
+        "wall_us": 46.279,
+        "rounds": 11,
+        "event_tflops": 59.92,
+        "wall_tflops": 46.4
+      },
+      "2048": {
+        "event_us": 186.88,
+        "p95_us": 195.44,
+        "wall_us": 199.376,
+        "rounds": 11,
+        "event_tflops": 91.93,
+        "wall_tflops": 86.17
+      },
+      "4096": {
+        "event_us": 1054.84,
+        "p95_us": 1056.24,
+        "wall_us": 1068.808,
+        "rounds": 11,
+        "event_tflops": 130.29,
+        "wall_tflops": 128.59
+      },
+      "8192": {
+        "event_us": 8145.04,
+        "p95_us": 8246.92,
+        "wall_us": 8162.621,
+        "rounds": 11,
+        "event_tflops": 134.99,
+        "wall_tflops": 134.7
+      }
+    },
+    "gemm_fp16_square_rev": {
+      "8192": {
+        "event_us": 8155.76,
+        "p95_us": 8257.92,
+        "wall_us": 8179.897,
+        "rounds": 11,
+        "event_tflops": 134.81
+      },
+      "4096": {
+        "event_us": 1059.64,
+        "p95_us": 1069.76,
+        "wall_us": 1077.237,
+        "rounds": 11,
+        "event_tflops": 129.7
+      },
+      "2048": {
+        "event_us": 191.48,
+        "p95_us": 201.0,
+        "wall_us": 205.563,
+        "rounds": 11,
+        "event_tflops": 89.72
+      },
+      "1024": {
+        "event_us": 35.92,
+        "p95_us": 39.92,
+        "wall_us": 47.095,
+        "rounds": 11,
+        "event_tflops": 59.79
+      },
+      "512": {
+        "event_us": 17.76,
+        "p95_us": 30.16,
+        "wall_us": 28.297,
+        "rounds": 11,
+        "event_tflops": 15.11
+      }
+    },
+    "gemm_fp16_decode_m": {
+      "1": {
+        "event_us": 22.08,
+        "p95_us": 30.32,
+        "wall_us": 32.712,
+        "rounds": 11,
+        "event_tflops": 1.52,
+        "eff_bw_gbs": 1520.42
+      },
+      "4": {
+        "event_us": 36.52,
+        "p95_us": 42.2,
+        "wall_us": 47.533,
+        "rounds": 11,
+        "event_tflops": 3.675,
+        "eff_bw_gbs": 920.59
+      },
+      "16": {
+        "event_us": 36.52,
+        "p95_us": 39.2,
+        "wall_us": 46.907,
+        "rounds": 11,
+        "event_tflops": 14.701,
+        "eff_bw_gbs": 925.97
+      },
+      "64": {
+        "event_us": 73.84,
+        "p95_us": 77.04,
+        "wall_us": 84.909,
+        "rounds": 11,
+        "event_tflops": 29.083,
+        "eff_bw_gbs": 468.62
+      },
+      "256": {
+        "event_us": 94.0,
+        "p95_us": 100.56,
+        "wall_us": 104.563,
+        "rounds": 11,
+        "event_tflops": 91.382,
+        "eff_bw_gbs": 401.58
+      },
+      "1024": {
+        "event_us": 361.28,
+        "p95_us": 364.48,
+        "wall_us": 373.207,
+        "rounds": 11,
+        "event_tflops": 95.106,
+        "eff_bw_gbs": 139.31
+      }
+    },
+    "gemm_multi_dtype_peaks": {
+      "bf16_4096": {
+        "event_us": 1053.64,
+        "p95_us": 1058.48,
+        "wall_us": 1069.065,
+        "rounds": 11,
+        "event_tflops": 130.44
+      },
+      "bf16_8192": {
+        "event_us": 8180.36,
+        "p95_us": 8194.04,
+        "wall_us": 8197.727,
+        "rounds": 11,
+        "event_tflops": 134.41
+      },
+      "fp32_ieee_4096": {
+        "event_us": 4053.24,
+        "p95_us": 4062.68,
+        "wall_us": 4075.235,
+        "rounds": 11,
+        "event_tflops": 33.91
+      },
+      "tf32_4096": {
+        "event_us": 2087.52,
+        "p95_us": 2096.44,
+        "wall_us": 2103.375,
+        "rounds": 11,
+        "event_tflops": 65.84
+      },
+      "tf32_8192": {
+        "event_us": 16258.52,
+        "p95_us": 16265.039,
+        "wall_us": 16275.913,
+        "rounds": 11,
+        "event_tflops": 67.63
+      },
+      "fp64_2048": {
+        "event_us": 3313.68,
+        "p95_us": 3417.36,
+        "wall_us": 3327.357,
+        "rounds": 11,
+        "event_tflops": 5.18
+      },
+      "int8_4096": {
+        "event_us": 539.0,
+        "p95_us": 545.76,
+        "wall_us": 552.06,
+        "rounds": 11,
+        "event_tops": 254.99,
+        "supported": true
+      },
+      "fp8_e4m3_4096": {
+        "supported": false,
+        "error": "torch._scaled_mm is only supported on CUDA devices with compute capability >= 9.0 or 8.9, or ROCm MI300+"
+      }
+    },
+    "sustained_6s_power_wall_8192_fp16": {
+      "window_sec": 6.0,
+      "median_wall_tflops": 135.34,
+      "first_quarter_tflops": 135.29,
+      "last_quarter_tflops": 135.35,
+      "max_power_w": 306.66,
+      "max_temp_c": 48.0,
+      "sm_mhz_samples": [
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0,
+        1700.0
+      ]
+    },
+    "gemm_misaligned_offset_check": {
+      "0": {
+        "ok": true,
+        "event_us": 39.2,
+        "tflops": 54.78
+      },
+      "1": {
+        "ok": true,
+        "event_us": 39.04,
+        "tflops": 55.01
+      },
+      "2": {
+        "ok": true,
+        "event_us": 38.12,
+        "tflops": 56.33
+      },
+      "4": {
+        "ok": true,
+        "event_us": 38.48,
+        "tflops": 55.81
+      },
+      "8": {
+        "ok": true,
+        "event_us": 39.16,
+        "tflops": 54.84
+      }
+    },
+    "sfu_and_cvt": {
+      "fp32_to_fp16_gelem_s": 296.84,
+      "fp32_to_bf16_gelem_s": 297.68,
+      "fp32_to_int8_gelem_s": 196.64,
+      "sin_large_angle_max_err": 8.507324178452791e-08
+    },
+    "dma_compute_overlap": {
+      "solo_gemm_4096_us": 1056.6,
+      "solo_h2d_64mib_us": 2336.161,
+      "solo_d2d_64mib_us": 69.28,
+      "concurrent_h2d_plus_4xgemm_wall_us": 4237.309,
+      "concurrent_8xd2d_plus_4xgemm_wall_us": 4535.552
+    }
+  },
+  "p2p": {
+    "available": true,
+    "can_access_peer_01": true,
+    "can_access_peer_10": true,
+    "p2p_nv2": {
+      "1MiB": {
+        "uni_0to1_us": 33.37,
+        "uni_1to0_us": 38.83,
+        "bidir_wall_us": 58.97,
+        "uni_0to1_gbs": 31.42,
+        "uni_1to0_gbs": 27.01,
+        "bidir_agg_gbs": 35.56,
+        "bidir_gain_ratio": 1.132,
+        "max_err": 0.0
+      },
+      "4MiB": {
+        "uni_0to1_us": 65.38,
+        "uni_1to0_us": 73.16,
+        "bidir_wall_us": 94.53,
+        "uni_0to1_gbs": 64.16,
+        "uni_1to0_gbs": 57.33,
+        "bidir_agg_gbs": 88.74,
+        "bidir_gain_ratio": 1.383,
+        "max_err": 0.0
+      },
+      "16MiB": {
+        "uni_0to1_us": 196.06,
+        "uni_1to0_us": 210.17,
+        "bidir_wall_us": 237.03,
+        "uni_0to1_gbs": 85.57,
+        "uni_1to0_gbs": 79.83,
+        "bidir_agg_gbs": 141.56,
+        "bidir_gain_ratio": 1.654,
+        "max_err": 0.0
+      },
+      "64MiB": {
+        "uni_0to1_us": 723.97,
+        "uni_1to0_us": 771.75,
+        "bidir_wall_us": 839.4,
+        "uni_0to1_gbs": 92.7,
+        "uni_1to0_gbs": 86.96,
+        "bidir_agg_gbs": 159.9,
+        "bidir_gain_ratio": 1.725,
+        "max_err": 0.0
+      },
+      "256MiB": {
+        "uni_0to1_us": 2813.65,
+        "uni_1to0_us": 3005.28,
+        "bidir_wall_us": 3178.45,
+        "uni_0to1_gbs": 95.4,
+        "uni_1to0_gbs": 89.32,
+        "bidir_agg_gbs": 168.91,
+        "bidir_gain_ratio": 1.77,
+        "max_err": 0.0
+      }
+    }
+  },
+  "collectives": {
+    "allreduce_2gpu": {
+      "1024": {
+        "event_us": 36.92,
+        "wall_us": 55.38,
+        "event_algbw_gbs": 0.03,
+        "wall_algbw_gbs": 0.02,
+        "event_busbw_gbs": 0.03,
+        "max_err": 0.0
+      },
+      "65536": {
+        "event_us": 38.84,
+        "wall_us": 50.17,
+        "event_algbw_gbs": 1.69,
+        "wall_algbw_gbs": 1.31,
+        "event_busbw_gbs": 1.69,
+        "max_err": 0.0
+      },
+      "1048576": {
+        "event_us": 46.24,
+        "wall_us": 58.35,
+        "event_algbw_gbs": 22.68,
+        "wall_algbw_gbs": 17.97,
+        "event_busbw_gbs": 22.68,
+        "max_err": 0.0
+      },
+      "2097152": {
+        "event_us": 64.32,
+        "wall_us": 78.18,
+        "event_algbw_gbs": 32.6,
+        "wall_algbw_gbs": 26.83,
+        "event_busbw_gbs": 32.6,
+        "max_err": 0.0
+      },
+      "4194304": {
+        "event_us": 85.16,
+        "wall_us": 97.67,
+        "event_algbw_gbs": 49.25,
+        "wall_algbw_gbs": 42.94,
+        "event_busbw_gbs": 49.25,
+        "max_err": 0.0
+      },
+      "16777216": {
+        "event_us": 242.16,
+        "wall_us": 254.51,
+        "event_algbw_gbs": 69.28,
+        "wall_algbw_gbs": 65.92,
+        "event_busbw_gbs": 69.28,
+        "max_err": 0.0
+      },
+      "67108864": {
+        "event_us": 864.32,
+        "wall_us": 878.84,
+        "event_algbw_gbs": 77.64,
+        "wall_algbw_gbs": 76.36,
+        "event_busbw_gbs": 77.64,
+        "max_err": 0.0
+      },
+      "268435456": {
+        "event_us": 3238.32,
+        "wall_us": 3252.94,
+        "event_algbw_gbs": 82.89,
+        "wall_algbw_gbs": 82.52,
+        "event_busbw_gbs": 82.89,
+        "max_err": 0.0
+      }
+    },
+    "gemm4096_allreduce64m_overlap": {
+      "solo_gemm_us": 1076.78,
+      "solo_ar64m_us": 867.17,
+      "concurrent_wall_us": 1423.53,
+      "stretch_vs_max": 1.322
+    }
+  }
+}
