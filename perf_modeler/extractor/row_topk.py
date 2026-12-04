@@ -2,8 +2,23 @@
 
 from math import prod
 
+from ..core.row_topk_service import row_group_lanes
 from ..schemas.kernel_schema import AlgorithmicDAG, AxisSpec, StageNode, StageOpCounts, TensorAccessSpec
-from ..schemas.types import AxisRole, StageKind
+from ..schemas.types import AxisRole, DType, StageKind
+
+
+def _ordering_key_bytes(src, ops):
+    """A last-axis softmax preserves its logits' order within each row."""
+    producers = {op.op_id: op for op in ops}
+    producer = producers.get(src.producer_op_id)
+    if producer is None or producer.op_type != "softmax":
+        return src.dtype.bytes_exact
+    logits = producer.inputs[0]
+    cast = producers.get(logits.producer_op_id)
+    if (cast and cast.attrs.get("sub_op") == "cast" and logits.dtype == DType.FP32
+            and cast.inputs[0].dtype.bytes_exact <= 2):
+        logits = cast.inputs[0]  # Widening the input preserved every key.
+    return min(logits.dtype.bytes_exact, src.dtype.bytes_exact)
 
 
 def _is_row_compatible_shape(t_shape, full_shape, rows, k_shape):
@@ -18,7 +33,7 @@ def _is_row_compatible_shape(t_shape, full_shape, rows, k_shape):
     return False
 
 
-def row_topk_candidate(ops, outputs, contracts, storage_ids=None, root_contracts=None):
+def row_topk_candidate(ops, outputs, contracts, storage_ids=None, root_contracts=None, wave_size=None):
     """Build a fused single-kernel row top-k DAG when all primitives around one top-k stay row-local."""
     topk_ops = [op for op in ops if op.op_type == "topk"]
     if len(topk_ops) != 1 or not outputs:
@@ -95,17 +110,26 @@ def row_topk_candidate(ops, outputs, contracts, storage_ids=None, root_contracts
                 reads.append(t.root_name)
                 seen_reads.add(t.root_name)
 
-    writes = sorted(dest_names) if dest_names else sorted({out.root_name for out in outputs if out.root_name in contracts})
+    writes = sorted(dest_names | {out.root_name for out in outputs if out.producer_op_id is not None
+                                 and out.root_name in contracts})
     if not reads or not writes:
         return None, None
 
     has_softmax = any(op.op_type == "softmax" for op in ops)
     has_post_renorm = any(op.op_id > topk_op.op_id and op.op_type == "reduction" for op in ops)
     input_bytes_per_row = sum(prod(contracts[n].shape) * contracts[n].dtype.bytes_exact for n in reads) / float(rows)
-    output_bytes_per_row = sum(k * contracts[n].dtype.bytes_exact for n in writes)
+    output_bytes_per_row = sum(contracts[n].logical_bytes for n in writes) / rows
 
-    accesses = [TensorAccessSpec(n, "read", ("rows", "columns") if contracts[n].shape[-1] == columns else ("rows",)) for n in reads]
-    accesses.extend(TensorAccessSpec(n, "write", ("rows",)) for n in writes)
+    def projection(n, mode):
+        t = contracts[n]
+        if t.shape == full_shape:
+            return TensorAccessSpec(n, mode, ("rows", "columns"))
+        if t.shape == (columns,):
+            return TensorAccessSpec(n, mode, ("columns",))
+        return TensorAccessSpec(n, mode, ("rows",), elements_per_point=t.num_elements / rows)
+
+    accesses = [projection(n, "read") for n in reads]
+    accesses.extend(projection(n, "write") for n in writes)
 
     stage = StageNode(
         stage_id="row_topk_program",
@@ -117,7 +141,10 @@ def row_topk_candidate(ops, outputs, contracts, storage_ids=None, root_contracts
         reduction_axes=("columns",),
         primitive_ids=tuple(op.op_id for op in ops),
     )
-    row_tiles = tuple(sorted({1, min(rows, 2), min(rows, 4)}))
+    blocks = (64, 128, 256)
+    waves = (wave_size,) if wave_size else (32, 64)
+    row_tiles = tuple(sorted({min(rows, block // row_group_lanes(columns, wave))
+                              for wave in waves for block in blocks}))
     dag = AlgorithmicDAG(
         dag_id="row_resident_topk",
         name="单波次/子波束行驻留 Top-K 流水",
@@ -127,7 +154,7 @@ def row_topk_candidate(ops, outputs, contracts, storage_ids=None, root_contracts
             AxisSpec("columns", columns, AxisRole.REDUCTION, (columns,), grid_parallel=False),
         ],
         stages=[stage],
-        block_threads_candidates=(64, 128, 256),
+        block_threads_candidates=blocks,
         is_framework_baseline=False,
     )
     meta = {
@@ -137,6 +164,13 @@ def row_topk_candidate(ops, outputs, contracts, storage_ids=None, root_contracts
         "has_softmax": has_softmax,
         "has_post_renorm": has_post_renorm,
         "input_elem_bytes": float(max(contracts[n].dtype.bytes_exact for n in reads)),
+        "selection_elem_bytes": float(src.dtype.bytes_exact),
+        "ordering_key_bytes": _ordering_key_bytes(src, ops),
+        "pick_store_layouts": [
+            {"element_bytes": contracts[n].dtype.bytes_exact,
+             "row_stride": contracts[n].physical_strides[-2] if contracts[n].physical_strides else k}
+            for n in writes if contracts[n].shape == k_shape
+        ],
         "input_bytes_per_row": float(input_bytes_per_row),
         "output_bytes_per_row": float(output_bytes_per_row),
         "reads": reads,

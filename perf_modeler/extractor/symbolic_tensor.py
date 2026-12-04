@@ -400,17 +400,24 @@ class TracerTensor:
                 raise ValueError(f"Cannot expand size {cur_s} to {target}")
         return self._ctx.make_view(self, tuple(out_s), tuple(out_st), self.offset_bytes)
 
-    def repeat_interleave(self, repeats: int, dim: int = 0) -> "TracerTensor":
-        rep = max(1, int(repeats))
-        if rep == 1:
-            return self
-        d = dim % max(1, self.ndim)
-        expanded = self.unsqueeze(d + 1).expand(
-            *(list(self.shape[: d + 1]) + [rep] + list(self.shape[d + 1 :]))
-        )
-        target_shape = list(self.shape)
-        target_shape[d] *= rep
-        return expanded.reshape(*target_shape)
+    def repeat_interleave(self, repeats: int, dim: Optional[int] = None, *, output_size=None) -> "TracerTensor":
+        if not isinstance(repeats, int):
+            raise NotImplementedError("repeat_interleave with variable repeat counts needs the repeat values")
+        if repeats < 0:
+            raise ValueError("repeat_interleave requires nonnegative repeats")
+        source = self.reshape(-1) if dim is None or not self.ndim else self
+        axis = 0 if dim is None else _dimension_index(dim, source.ndim)
+        shape = list(source.shape)
+        shape[axis] *= repeats
+        if output_size is not None and output_size != shape[axis]:
+            raise ValueError("repeat_interleave output_size differs from the repeated extent")
+        ctx = self._ctx
+        oid = len(ctx.ops) if math.prod(shape) else None
+        out = ctx._new_tensor("repeat", tuple(shape), self.dtype, oid)
+        if oid is not None:
+            ctx.ops.append(_TracedOp(oid, "repeat_interleave", [source], [out],
+                                     {"dim": axis, "repeats": repeats}))
+        return out
 
     def _resolve_reshape_shape(self, raw_dims: Sequence[int]) -> Tuple[int, ...]:
         total = self.numel()
@@ -595,9 +602,15 @@ class TracerTensor:
         )
 
     def chunk(self, chunks: int, dim: int = 0) -> Tuple["TracerTensor", ...]:
-        d = dim % max(1, self.ndim)
+        if not isinstance(chunks, int) or chunks <= 0:
+            raise ValueError("chunk requires a positive integer chunk count")
+        if not self.ndim:
+            raise ValueError("chunk requires a tensor with at least one dimension")
+        d = _dimension_index(dim, self.ndim)
         ext = self.shape[d]
-        step = max(1, math.ceil(ext / max(1, int(chunks))))
+        if not ext:
+            return tuple(self._ctx.make_view(self, self.shape, self.strides, self.offset_bytes) for _ in range(chunks))
+        step = math.ceil(ext / chunks)
         out: List[TracerTensor] = []
         for start in range(0, ext, step):
             stop = min(ext, start + step)
@@ -838,6 +851,8 @@ class TracerTensor:
         indices = ctx._new_tensor("topk_indices", shape, DType.INT64, oid)
         ctx.ops.append(_TracedOp(oid, "topk", [self], [values, indices], {
             "dim": dim, "k": k, "largest": largest, "sorted": sorted,
+            "input_shape": self.shape, "input_strides": self.strides, "input_dtype": self.dtype.value,
+            "input_alignment_bytes": self.alignment_bytes,
             "equal_key_indices": "unspecified", "candidate_tie_break": "smaller_original_index",
             "nan_order": "above_all_numbers" if self.dtype.is_floating else None,
         }))

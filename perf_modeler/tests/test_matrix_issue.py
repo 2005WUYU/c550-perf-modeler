@@ -216,7 +216,9 @@ class MatrixIssueTest(unittest.TestCase):
     def test_more_global_read_issues_change_cost_at_fixed_grid(self):
         # A synthetic issuer exposes this particular resource without measuring or
         # relying on one device. Equal rates isolate the change in request count.
-        self.profile.compute.matrix_load_issue = {"source": "unit test", "requests_per_us": {"ldg": {"2": {"8": 20}, "16": {"8": 20}}}}
+        constant_rate = {"1": 20, "8": 20}
+        self.profile.compute.matrix_load_issue = {
+            "source": "unit test", "requests_per_us": {"ldg": {"2": constant_rate, "16": constant_rate}}}
         wide = self.price(self.strategy)
         narrow = self.price(replace(self.strategy, vector_width_bytes=2))
         self.assertEqual(wide.matrix_loop["grid_blocks"], narrow.matrix_loop["grid_blocks"])

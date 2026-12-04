@@ -1,10 +1,12 @@
 """多级存储字节流量建模：分块工作集核算、2D L2 瓦片复用、32 位索引拆分与物理对齐统计。"""
 
-from dataclasses import dataclass, replace
+from collections import Counter
+from dataclasses import dataclass, field, replace
 import math
 from typing import (
     Dict,
     List,
+    NamedTuple,
     Optional,
     Tuple,
 )
@@ -27,7 +29,10 @@ from ..schemas.types import (
     StageKind,
     StorageSpace,
 )
+from .matrix_cache_lines import _rectangle, _tiles, _two_dimensional
 from .physical_layout import PhysicalTraversalPlan, resolve_stage_physical_traversal
+from .split_attention import split_attention_layout
+from .attention_work import dense_online_attention_detail
 from .tensor_iterator import (
     INT32_MAX_BYTE_OFFSET,
     TensorIteratorOperand,
@@ -78,6 +83,20 @@ class StageTrafficStats:
     out_elem_bytes: int = 4
     materialized_read_stride: int = 1
     materialized_write_stride: int = 1
+    split_attention: Optional[dict] = None
+    broadcast_reads: Optional[dict] = None
+    operand_read_bytes: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+    projected_address_ops: float = 0.0
+    # (omitted parallel volume, repeated issuing lane slots per projected scalar)
+    scalar_read_domains: Tuple[Tuple[int, float], ...] = ()
+    scalar_wave_requests: Dict[int, int] = field(default_factory=dict)
+    dense_wave_requests: Dict[int, int] = field(default_factory=dict)
+    gather_wave_requests: Optional[Dict[int, float]] = None
+    gather_sector_factor: float = 1.0
+    gather_hbm_read_bytes: float = 0.0
+    gather_shuffle_slots: int = 0
+    gather_redundant_fold_slots: int = 0
+    indirect_row_addresses: int = 0
 
     @property
     def total_hbm_bytes(self) -> float:
@@ -251,12 +270,22 @@ def _matrix_panel_hbm_bytes(unique_bytes, requested_bytes, concurrent_readers,
     return requested_bytes - survival * (requested_bytes - shared_once)
 
 
-def access_projection(access, axes, parallel_axes, tiles):
+def access_projection(access, axes, parallel_axes, tiles, *, split_axis=None, splits=1, replay_tiles=None):
     """Unique physical elements and requests per unique element across independent CTAs."""
     groups = dict(access.grouped_axes)
     unique = math.prod(math.ceil(axes[n].extent / groups.get(n, 1)) for n in access.indexed_axes if n in axes)
-    repeat = 1.0
+    # KV partitions have disjoint sequence addresses, but each CTA loads its
+    # own Q tile (and any mask broadcast across that sequence).
+    repeat = splits if (split_axis and split_axis not in access.indexed_axes and "read" in access.access_mode) else 1
+    # Each independent stripe reconstructs the full coordinate domain. This
+    # replaces the ordinary stripe projection, including for broadcast indices.
+    if replay_tiles and "read" in access.access_mode:
+        repeat *= math.prod(math.ceil(axes[a].extent / width) for a, width in replay_tiles.items())
+    else:
+        replay_tiles = ()
     for axis in parallel_axes:
+        if axis.name in replay_tiles:
+            continue
         tile = max(1, tiles.get(axis.name, axis.extent))
         if axis.name not in access.indexed_axes:
             repeat *= math.ceil(axis.extent / tile)
@@ -268,6 +297,188 @@ def access_projection(access, axes, parallel_axes, tiles):
             aligned_cuts = (axis.extent - 1) // math.lcm(tile, group)
             repeat *= (count + cuts - aligned_cuts) / count
     return unique, repeat
+
+
+class _GatherWaveGeometry(NamedTuple):
+    requests: Dict[int, float]
+    sector_factor: float
+    shuffle_slots: int
+    redundant_fold_slots: int
+    row_addresses: int
+
+
+def _contiguous_last_dimension(tensor):
+    if tensor.physical_strides:
+        return tensor.physical_strides[-1] == 1
+    return tensor.layout.value == "row_major" and tensor.stride_elements == 1
+
+
+def _gather_wave_geometry(stage, tensors, par_axes, red_axes, tiles, strategy, quota):
+    """A wave owns a contiguous output stripe and folds independent indexed rows with shuffles."""
+    if (stage.kind != StageKind.GATHER_SCATTER or stage.primitive_ids or not par_axes or not red_axes
+            or strategy.reduction_policy != ReductionPolicy.WAVE_SHUFFLE or strategy.split_k != 1):
+        return None
+    column = par_axes[-1]
+    reads = [a for a in stage.accesses if "read" in a.access_mode]
+    tables = [a for a in reads if a.is_indirect_gather]
+    if len(tables) != 1:
+        return None
+    table = tensors.get(tables[0].tensor_name)
+    indices = [a for a in reads if a is not tables[0]]
+    row_axes = {a.name for a in [*par_axes[:-1], *red_axes]}
+    writes_columns = any("write" in a.access_mode and a.indexed_axes[-1:] == (column.name,) for a in stage.accesses)
+    if (not table or len(table.shape) < 2 or not indices or tables[0].indexed_axes[-1:] != (column.name,)
+            or table.shape[-1] != column.extent or not writes_columns or
+            any(set(a.indexed_axes) != row_axes or a.tensor_name not in tensors for a in indices)):
+        return None
+    elem = table.dtype.bytes_exact
+    if not _contiguous_last_dimension(table) or elem != int(elem):
+        return None
+    elem = int(elem)
+    wave, line = quota.wave_size, quota.cache_line_bytes
+    vector = max(1, min(strategy.vector_width_bytes, tensor_row_stride_align_bytes(table, elem)) // elem)
+    tile = min(column.extent, tiles.get(column.name, column.extent))
+    outer_rows = math.prod(a.extent for a in par_axes[:-1])
+    rows_per_cta = math.prod(min(a.extent, tiles.get(a.name, a.extent)) for a in par_axes[:-1])
+    waves_per_row = max(1, math.ceil(strategy.block_threads / wave) // rows_per_cta)
+    depth = math.prod(a.extent for a in red_axes)
+    requests = Counter()
+    shuffles = redundant_folds = lines = contiguous_lines = 0
+    for (span, base), stripes in _tiles(column.extent, tile, elem, line).items():
+        packs_per_wave = math.ceil(span / (vector * waves_per_row))
+        col_lanes = min(wave, 1 << (packs_per_wave - 1).bit_length())
+        groups = min(wave // col_lanes, depth)
+        steps = math.ceil(depth / groups)
+        for (cols, offset), owners in _tiles(span, col_lanes * vector, elem, line, base).items():
+            # Independent row addresses can share a line within one row, but
+            # an LSU request must still name each distinct row fragment.
+            count = outer_rows * stripes * owners
+            row_lines = math.ceil((offset + cols * elem) / line)
+            lines += count * depth * row_lines
+            full_wave_lines = math.ceil(wave * vector * elem / line)
+            contiguous_lines += count * steps * full_wave_lines
+            requests[vector * elem] += count * max(steps, depth * row_lines / full_wave_lines)
+            for index in indices:
+                requests[int(tensors[index.tensor_name].dtype.bytes_exact)] += count * steps
+            slots = count * wave * min(vector, cols) * (groups - 1).bit_length()
+            shuffles += slots
+            # All lanes perform the butterfly; only one lane group publishes.
+            redundant_folds += slots - count * cols * (groups - 1)
+    shuffles *= math.ceil(strategy.acc_dtype.bits / 32)
+    return _GatherWaveGeometry(dict(requests), max(1.0, lines / contiguous_lines), shuffles, redundant_folds,
+                               outer_rows * depth * math.ceil(column.extent / tile))
+
+
+def _column_read_requests(stage, tensors, par_axes, red_axes, strategy, wave):
+    """Independent packed column owners read the same scalar inputs and disjoint value packets."""
+    scalar, dense = Counter(), Counter()
+    domains = set()
+    if (stage.kind != StageKind.REDUCTION_LOOP or stage.primitive_ids or not red_axes or not par_axes
+            or strategy.movement_engine != MovementEngine.LSU_SCALAR_VEC):
+        return domains, scalar, dense
+    column = par_axes[-1]
+    outer = par_axes[:-1]
+    row_domain = {a.name for a in [*outer, *red_axes]}
+    reads = [a for a in stage.accesses if "read" in a.access_mode and a.tensor_name in tensors]
+    broadcasts = [a for a in reads if set(a.indexed_axes) == row_domain and not a.is_indirect_gather]
+    values = [a for a in reads if a.indexed_axes[-1:] == (column.name,) and set(a.indexed_axes[:-1]) == row_domain
+              and not a.is_indirect_gather and _contiguous_last_dimension(tensors[a.tensor_name])]
+    if not broadcasts or not values:
+        return domains, scalar, dense
+    tiles = strategy.tile_dict()
+    outer_rows = math.prod(a.extent for a in outer)
+    # A partial outer tile still launches one CTA. When a wave holds several
+    # rows, it issues one scalar load for them together.
+    row_tiles = Counter({1: 1})
+    for axis in outer:
+        sizes = _tiles(axis.extent, tiles.get(axis.name, axis.extent), 1, 1)
+        combined = Counter()
+        for rows, count in row_tiles.items():
+            for (size, _), tiles_of_size in sizes.items():
+                combined[rows * size] += count * tiles_of_size
+        row_tiles = combined
+    threads = strategy.block_threads
+    row_batches = Counter()
+    for rows, count in row_tiles.items():
+        full, tail = divmod(rows, threads)
+        if full:
+            row_batches[threads] += count * full
+        if tail:
+            row_batches[tail] += count
+    reader_waves = sum(row_batches.values()) * math.ceil(threads / wave)
+    tile = min(column.extent, tiles.get(column.name, column.extent))
+    copies = math.ceil(column.extent / tile)
+    domains.add((column.extent, copies * reader_waves * wave / outer_rows))
+    depth = math.prod(a.extent for a in red_axes)
+    for acc in broadcasts:
+        elem = int(tensors[acc.tensor_name].dtype.bytes_exact)
+        scalar[elem] += depth * copies * reader_waves
+    for acc in values:
+        tensor = tensors[acc.tensor_name]
+        elem = tensor.dtype.bytes_exact
+        vector = max(1, int(min(strategy.vector_width_bytes, tensor_row_stride_align_bytes(tensor, elem)) / elem))
+        # Only live reduction groups issue the final load. Adjacent column
+        # packets in each group share a wave instruction.
+        short, extra = divmod(depth, strategy.split_k)
+        for (span, _), stripes in _tiles(column.extent, tile, 1, 1).items():
+            packs = math.ceil(span / vector)
+            for rows, batches in row_batches.items():
+                workers = max(1, threads // (rows * packs))
+                for length, partitions in ((short, strategy.split_k - extra), (short + 1, extra)):
+                    steps, tail = divmod(length, workers)
+                    wave_loads = steps * math.ceil(rows * workers * packs / wave) + math.ceil(rows * tail * packs / wave)
+                    dense[int(vector * elem)] += batches * stripes * partitions * wave_loads
+    return domains, scalar, dense
+
+
+def _broadcast_line_footprint(tensor, access, axes, tiles, copies, line):
+    """Physical cache-line addresses for a row or matrix read by independent column CTAs."""
+    elem = tensor.dtype.bytes_exact
+    strides = tensor.physical_strides
+    if strides is None and tensor.layout.value == "row_major":
+        strides = tuple(s * tensor.stride_elements for s in _default_contiguous_strides(tensor.shape))
+    if strides is None or elem != int(elem):
+        return {}
+    dims = [(n, s) for n, s in zip(tensor.shape, strides) if n > 1 and s != 0]
+    indexed = [name for name in access.indexed_axes if axes[name].extent > 1]
+    if [axes[name].extent for name in indexed] != [n for n, _ in dims]:
+        return {}
+    # A packed prefix is a single dimension whenever its inner dimension is
+    # fully inside the CTA, or its tile boundaries align between outer rows.
+    projected = []
+    for name, (extent, stride) in zip(indexed, dims):
+        tile = min(extent, tiles.get(name, extent))
+        if projected:
+            rows, pitch, row_tile = projected[-1]
+            if pitch == extent * stride and (tile == extent or (row_tile == 1 and extent % tile == 0)):
+                projected[-1] = (rows * extent, stride, row_tile * tile)
+                continue
+        projected.append((extent, stride, tile))
+    if len(projected) > 2:
+        return {}
+    row, column = [(1, 1, 1)] * (2 - len(projected)) + projected
+    if row[1] == 1 and column[1] != 1:
+        row, column = column, row
+    rows, row_stride, row_tile = row
+    columns, column_stride, column_tile = column
+    if column_stride != 1 or (rows > 1 and row_stride < columns):
+        return {}
+    elem = int(elem)
+    pitch = row_stride * elem
+    distinct, per_cta = [], []
+    for base in range(0, line, math.gcd(tensor.alignment_bytes, line)):
+        distinct.append(_rectangle(rows, columns * elem, pitch, base, line))
+        _, independent = _two_dimensional(rows, columns, row_tile, column_tile, 1, pitch, elem, elem, line, base)
+        per_cta.append(independent * copies)
+    repeated = [(touches - unique) * line for touches, unique in zip(per_cta, distinct)]
+    return {
+        "cache_line_bytes": line,
+        "distinct_cache_lines_range": [min(distinct), max(distinct)],
+        "sum_cta_distinct_line_touches_range": [min(per_cta), max(per_cta)],
+        "full_line_cta_read_bytes_range": [min(per_cta) * line, max(per_cta) * line],
+        "repeated_full_line_cta_bytes_range": [min(repeated), max(repeated)],
+        "scope": "Distinct lines per CTA and operand, summed across CTAs. Full-line service depends on transfer granularity and L1 reuse.",
+    }
 
 
 def compute_stage_traffic(
@@ -288,6 +499,9 @@ def compute_stage_traffic(
     is_framework_body: bool = False,
     has_prev_compute_stage: bool = False,
     has_next_compute_stage: bool = False,
+    packed_contraction: bool = False,
+    replay_tiles=None,
+    edge_copies=None,
 ) -> Tuple[StageTrafficStats, bool]:
     """统计单个计算阶段的 HBM 读写、8 MiB L2 命中流量、Shared 读写、原子更新数与 Split-K 合并开销。"""
     q = profile.quota
@@ -321,6 +535,20 @@ def compute_stage_traffic(
     write_min_align_b = 128
     out_elem_b = max(1, int(round(strategy.acc_dtype.bytes_exact)))
     extra_launches = 0
+    split_attention = None
+    broadcast_reads = {} if packed_contraction else None
+    operand_read_bytes = {}
+    projected_address_ops = 0.0
+    scalar_read_domains, scalar_wave_requests, dense_wave_requests = _column_read_requests(
+        stage, tmap, par_axes, red_axes, strategy, q.wave_size) if not replay_tiles else ((), {}, {})
+    gather = _gather_wave_geometry(stage, tmap, par_axes, red_axes, tiles, strategy, q)
+    gather_hbm_read_bytes = 0.0
+    online = dense_online_attention_detail(spec, stage, axis_map)
+    if (online and len(dag.stages) == 1 and strategy.split_k > 1 and not is_framework_body
+            and strategy.acc_dtype == DType.FP32 and strategy.reduction_policy == ReductionPolicy.SPLIT_K_DETERMINISTIC):
+        split_attention = split_attention_layout(
+            online, tiles.get(stage.active_axes[-2], online["value_width"]), strategy.split_k)
+        split_attention.update(output_hbm_write_bytes=0.0, output_l2_write_bytes=0.0)
 
     if force_unfused_stages:
         ti_extra, ti_min_align, ti_broke_contig = _evaluate_stage_32bit_indexing_splits(
@@ -376,6 +604,7 @@ def compute_stage_traffic(
     # 预先汇总本阶段全部读取张量的联合唯一工作集字节数与跨块复用子集工作集字节数
     stage_unique_read_ws_bytes = 0.0
     reused_unique_read_ws_bytes = 0.0
+    split_axis = stage.op_counts.tile_rescaling_axis if online else None
     total_stage_logical_bytes = 0.0
     l2_hot_ws_by_tensor: Dict[str, float] = {}
     for acc_pre in stage.accesses:
@@ -386,7 +615,8 @@ def compute_stage_traffic(
                 t_pre.dtype.bytes_exact if t_pre else strategy.mul_dtype.bytes_exact
             ),
         )
-        ue_pre, rep_pre = access_projection(acc_pre, axis_map, par_axes, tiles)
+        ue_pre, rep_pre = access_projection(acc_pre, axis_map, par_axes, tiles,
+                                            split_axis=split_axis, splits=strategy.split_k, replay_tiles=replay_tiles)
         raw_ws_b = ue_pre * acc_pre.elements_per_point * eb_pre
         if t_pre is not None and "read" in acc_pre.access_mode and acc_pre.access_mode not in {"atomic_add", "atomic_cas"}:
             phys_cap_pre = t_pre.logical_bytes * (eb_pre / max(t_pre.dtype.bytes_exact, 0.5))
@@ -412,7 +642,8 @@ def compute_stage_traffic(
                 t_obj.dtype.bytes_exact if t_obj else strategy.mul_dtype.bytes_exact
             ),
         )
-        uniq_elems, rep_factor = access_projection(acc, axis_map, par_axes, tiles)
+        uniq_elems, rep_factor = access_projection(acc, axis_map, par_axes, tiles,
+                                                   split_axis=split_axis, splits=strategy.split_k, replay_tiles=replay_tiles)
         uniq_bytes = uniq_elems * acc.elements_per_point * elem_b
 
         if t_obj is not None and "read" in acc.access_mode and acc.access_mode not in {"atomic_add", "atomic_cas"}:
@@ -462,6 +693,19 @@ def compute_stage_traffic(
             continue
 
         if "read" in acc.access_mode:
+            initial_hbm_read, initial_l2_read = hbm_read_b, l2_only_b
+            # access_projection already charges every CTA's read payload.
+            # These are the corresponding address instructions. Dedicated
+            # matrix and extracted lane mappings account for their own issue.
+            omitted = [a for a in par_axes if a.name not in acc.indexed_axes and a.grid_parallel]
+            if (omitted and t_obj and not stage.primitive_ids and not packed_contraction and not replay_tiles
+                    and stage.kind in {StageKind.GATHER_SCATTER, StageKind.REDUCTION_LOOP, StageKind.SIMT_LOOP}
+                    and not (layout_plan and layout_plan.extra_index_int_ops)):
+                copies = math.prod(math.ceil(a.extent / tiles.get(a.name, a.extent)) for a in omitted)
+                contiguous_packets = (acc.indexed_axes[-1:] == (par_axes[-1].name,)
+                                      and _contiguous_last_dimension(t_obj))
+                elements_per_address = max(1, strategy.vector_width_bytes // elem_b) if contiguous_packets else 1
+                projected_address_ops += uniq_elems * copies / elements_per_address
             if t_obj is not None and t_obj.storage == StorageSpace.L2_HOT:
                 op_hot_ws = uniq_bytes * weight_chunk_mult
                 joint_hot_ws = max(op_hot_ws, stage_l2_hot_ws_bytes)
@@ -671,7 +915,27 @@ def compute_stage_traffic(
                     hbm_read_b += shift
                     l2_only_b -= shift
 
-            if acc.can_stage_in_smem and strategy.movement_engine in {
+            read_hbm, read_l2 = hbm_read_b - initial_hbm_read, l2_only_b - initial_l2_read
+            previous_hbm, previous_l2 = operand_read_bytes.get(acc.tensor_name, (0.0, 0.0))
+            operand_read_bytes[acc.tensor_name] = (previous_hbm + read_hbm, previous_l2 + read_l2)
+            if gather and acc.is_indirect_gather:
+                gather_hbm_read_bytes = read_hbm
+            if (packed_contraction and t_obj and par_axes and par_axes[-1].name not in acc.indexed_axes
+                    and not acc.grouped_axes and not acc.is_indirect_gather and acc.elements_per_point == 1):
+                copies = math.prod(math.ceil(axis.extent / tiles.get(axis.name, axis.extent))
+                                   for axis in par_axes if axis.name not in acc.indexed_axes)
+                broadcast_reads[acc.tensor_name] = {
+                    "cta_copies": copies, "unique_payload_bytes": uniq_bytes,
+                    "requested_payload_bytes": logical_req_bytes,
+                    "modeled_hbm_read_bytes": read_hbm,
+                    "modeled_l2_hit_bytes": read_l2,
+                    **_broadcast_line_footprint(t_obj, acc, axis_map, tiles, copies, q.cache_line_bytes),
+                }
+
+            # The dense online schedule holds Q in registers and streams only
+            # the two KV operands through its cooperative shared panels.
+            stream_operand = not online or any(acc is operand for operand in stage.accesses[1:3])
+            if stream_operand and acc.can_stage_in_smem and strategy.movement_engine in {
                 MovementEngine.LDG_STS,
                 MovementEngine.BSM_DIRECT,
                 MovementEngine.TMA_BULK,
@@ -708,6 +972,7 @@ def compute_stage_traffic(
                     smem_rw_b += logical_req_bytes * (smem_fill_mult + 1.0)
 
         if "write" in acc.access_mode:
+            previous_hbm_write, previous_l2 = hbm_write_b, l2_only_b
             w_req_b = uniq_bytes * weight_chunk_mult
             if t_obj is not None and t_obj.storage == StorageSpace.L2_HOT:
                 joint_hot_ws_w = max(w_req_b, stage_l2_hot_ws_bytes)
@@ -720,6 +985,19 @@ def compute_stage_traffic(
                     hbm_write_b += max(0.0, w_req_b - l2_w)
             else:
                 hbm_write_b += w_req_b
+            if split_attention:
+                # The final value belongs to the second launch. Preserve its
+                # storage placement and remove that store from the partial CTA.
+                split_attention["output_hbm_write_bytes"] += hbm_write_b - previous_hbm_write
+                split_attention["output_l2_write_bytes"] += l2_only_b - previous_l2
+                hbm_write_b, l2_only_b = previous_hbm_write, previous_l2
+
+    if online:
+        # QK producers publish scores to the shared tile for the softmax/PV
+        # consumers. Each independent value stripe performs this exchange.
+        stripes = math.ceil(online["value_width"] / tiles[stage.active_axes[-2]])
+        scores = par_vol * red_vol * stage.op_counts.per_iter_ops["sfu_exp2"]
+        smem_rw_b += 2 * scores * stripes * strategy.acc_dtype.bytes_exact
 
     # 计入与当前阶段相连的中间边 (TensorEdge) 落盘或片上交换流量
     has_explicit_out_edge = False
@@ -780,10 +1058,11 @@ def compute_stage_traffic(
                 else:
                     hbm_write_b += edge_bytes
             elif edge.dst_stage_id == stage.stage_id and edge.edge_id not in input_accesses:
+                read_bytes = edge_bytes * (edge_copies or {}).get(edge.edge_id, 1)
                 if edge_bytes <= l2_eff_bytes:
-                    l2_only_b += edge_bytes
+                    l2_only_b += read_bytes
                 else:
-                    hbm_read_b += edge_bytes
+                    hbm_read_b += read_bytes
         elif r_pol in {ResidencePolicy.SMEM_TILE, ResidencePolicy.SMEM_COMPRESSED}:
             dt_b = (
                 edge.compressed_dtype.bytes_exact
@@ -791,7 +1070,7 @@ def compute_stage_traffic(
                 else edge.elem_dtype.bytes_exact
             )
             if edge.src_stage_id == stage.stage_id or edge.dst_stage_id == stage.stage_id:
-                smem_rw_b += edge_elems * dt_b
+                smem_rw_b += edge_elems * dt_b * (edge_copies or {}).get(edge.edge_id, 1)
 
     # 未融合逐阶段参考路径下，若相邻计算阶段隐式通过寄存器衔接（无显式写全局），需补齐中间张量全局物化读写
     if force_unfused_stages:
@@ -815,7 +1094,20 @@ def compute_stage_traffic(
     # 计入 Split-K 二阶段局部状态写出 + 合并核读取流量与额外核启动
     split_merge_us = 0.0
     settled_now = split_merge_already_settled
-    if (
+    if split_attention:
+        # Each split publishes one state. Follow the existing materialized-edge
+        # cache budget for a consecutive producer/consumer launch pair.
+        workspace = split_attention["workspace_bytes"]
+        partial_l2 = workspace if workspace <= l2_eff_bytes else 0
+        partial_hbm = workspace - partial_l2
+        hbm_write_b += partial_hbm
+        l2_only_b += partial_l2
+        split_attention.update(partial_hbm_bytes=partial_hbm, partial_l2_bytes=partial_l2,
+                               output_element_bytes=out_elem_b)
+        out_elem_b = int(DType.FP32.bytes_exact)
+        settled_now = True
+        extra_launches += 1
+    elif (
         not split_merge_already_settled
         and not spec.tags.get("separate_split_k_reduction")
         and strategy.reduction_policy == ReductionPolicy.SPLIT_K_DETERMINISTIC
@@ -942,6 +1234,19 @@ def compute_stage_traffic(
         materialized_write_stride=edge_write_stride,
         write_min_align_bytes=write_min_align_b,
         out_elem_bytes=out_elem_b,
+        split_attention=split_attention,
+        broadcast_reads=broadcast_reads or None,
+        operand_read_bytes=operand_read_bytes,
+        projected_address_ops=projected_address_ops,
+        scalar_read_domains=tuple(sorted(scalar_read_domains)),
+        scalar_wave_requests=scalar_wave_requests,
+        dense_wave_requests=dense_wave_requests,
+        gather_wave_requests=gather.requests if gather else None,
+        gather_sector_factor=gather.sector_factor if gather else 1.0,
+        gather_hbm_read_bytes=gather_hbm_read_bytes,
+        gather_shuffle_slots=gather.shuffle_slots if gather else 0,
+        gather_redundant_fold_slots=gather.redundant_fold_slots if gather else 0,
+        indirect_row_addresses=gather.row_addresses if gather else 0,
     )
     return stats, settled_now
 

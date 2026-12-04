@@ -2,6 +2,7 @@
 from math import ceil, prod
 from dataclasses import replace
 
+from ..schemas.types import DType, ResidencePolicy
 from .matrix_issue import _load_rate
 
 
@@ -26,17 +27,40 @@ def selection_tiles(dag, original, wave):
     return list(points)
 
 
-def wave_selection(profile, stage, spec, strategy, occupancy, tensor, tile_extents):
+def wave_selection(profile, stage, spec, strategy, occupancy, tensor=None, tile_extents=None, *, dag=None):
     contract = next((p["topk"] for p in spec.tags.get("primitive_contracts", ())
                      if p["id"] in stage.primitive_ids and "topk" in p), None)
     units = profile.compute.units
     if not contract or not {"shfl", "ialu_u32"} <= units.keys():
         return None
-    if strategy.split_k != 1 or not tensor.shape:
+    if strategy.split_k != 1:
+        return None
+    residence = None
+    edge = None
+    if dag is not None:
+        edge = next((e for e in dag.edges if e.dst_stage_id == stage.stage_id and e.src_stage_id != stage.stage_id), None)
+        if edge:
+            residence = strategy.residence_dict().get(edge.edge_id, edge.allowed_residences[0])
+        tensor = next((spec.tensor_map()[a.tensor_name] for a in stage.accesses if a.access_mode == "read"), None)
+        extents, tiles = dag.axis_map(), strategy.tile_dict()
+        tile_extents = {a: min(extents[a].extent, tiles.get(a, extents[a].extent)) for a in stage.active_axes}
+    if "input_shape" in contract:
+        shape = tuple(contract["input_shape"])
+        dtype = DType(contract["input_dtype"])
+        strides = tuple(contract["input_strides"])
+        alignment = contract["input_alignment_bytes"]
+    elif edge and edge.consumer_layout:
+        shape, strides, alignment = edge.consumer_layout
+        dtype = edge.elem_dtype
+    elif tensor is not None:
+        shape, dtype, strides, alignment = tensor.shape, tensor.dtype, tensor.physical_strides, tensor.alignment_bytes
+    else:
+        return None
+    if not shape:
         return None
     dim, k = contract["dim"], contract["k"]
-    width = tensor.shape[dim]
-    rows = prod(tensor.shape[:dim]) * prod(tensor.shape[dim+1:])
+    width = shape[dim]
+    rows = prod(shape[:dim]) * prod(shape[dim+1:])
     positions = 1 if k == 1 else width
     wave = profile.quota.wave_size
     waves_per_cta = strategy.block_threads // wave
@@ -47,9 +71,9 @@ def wave_selection(profile, stage, spec, strategy, occupancy, tensor, tile_exten
     jobs_per_cta = prod(tile_extents[a] for a in stage.active_axes if a != scan_axis)
     batches = ceil(jobs_per_cta / waves_per_cta)
     index_words = 1 if width <= 2**31 - 1 else 2
-    words = max(1, tensor.dtype.bits // 32)
-    vector = max(1, int(strategy.vector_width_bytes / tensor.dtype.bytes_exact))
-    stride = tensor.physical_strides[dim] if tensor.physical_strides else prod(tensor.shape[dim+1:])
+    words = max(1, dtype.bits // 32)
+    vector = max(1, int(strategy.vector_width_bytes / dtype.bytes_exact))
+    stride = strides[dim] if strides else prod(shape[dim+1:])
     full, tail = divmod(width, scan)
     segments = [(full, scan), (1, tail)] if tail else [(full, scan)]
     reads_by_width = {}
@@ -59,24 +83,22 @@ def wave_selection(profile, stage, spec, strategy, occupancy, tensor, tile_exten
         lane_values += count * (waves * vector + min(vector, remainder))
         # Aligned, contiguous complete packs can issue together. A partial
         # wave or a strided selection axis falls back to scalar components.
-        physical_stride = tensor.physical_strides or ()
-        aligned = (stride == 1 and scan % vector == 0 and
-                   all(s % vector == 0 for i, s in enumerate(physical_stride)
-                       if i != dim and tensor.shape[i] > 1))
+        aligned = (stride == 1 and scan % vector == 0 and alignment >= vector * dtype.bytes_exact
+                   and all(s % vector == 0 for i, s in enumerate(strides or ()) if i != dim and shape[i] > 1))
         if aligned:
             packed, scalar = waves + int(remainder >= vector), remainder % vector
         else:
             packed, scalar = 0, waves * vector + min(vector, remainder)
         for elements, number in ((vector, packed), (1, scalar)):
-            size_bytes = int(elements * tensor.dtype.bytes_exact)
+            size_bytes = int(elements * dtype.bytes_exact)
             reads_by_width[size_bytes] = reads_by_width.get(size_bytes, 0) + count * number
     jobs = rows * positions
     reads = {n: count * jobs for n, count in reads_by_width.items() if count}
-    elem_bytes = int(tensor.dtype.bytes_exact)
+    elem_bytes = int(dtype.bytes_exact)
     if k > 1:
         reads[elem_bytes] = reads.get(elem_bytes, 0) + jobs
     # Magnitude, sign, zero/NaN tests, and monotone map for floating keys.
-    key_ops = 7 * words if tensor.dtype.is_floating else words
+    key_ops = 7 * words if dtype.is_floating else words
     steps = wave.bit_length() - 1
     shuffles = steps * (words + index_words if k == 1 else 1)
     tree_alu = steps * (words + 2 * index_words if k == 1 else 1)
@@ -84,7 +106,13 @@ def wave_selection(profile, stage, spec, strategy, occupancy, tensor, tile_exten
     slots = {"ialu_u32": jobs * wave * (lane_values * (key_ops + update) + tree_alu),
              "shfl": jobs * wave * shuffles}
     fraction = occupancy.active_cu_count / profile.quota.cu_count
-    compute = max(n / (units[u].peak_rate_tops_burst * fraction * 1e6) for u, n in slots.items())
+    compute_by_unit = {u: n / (units[u].peak_rate_tops_burst * fraction * 1e6) for u, n in slots.items()}
+    compute = max(compute_by_unit.values())
+    # On-chip edges consume their producer's keys. The memory stage already
+    # prices the source reads or the shared traffic of those placements.
+    global_keys = residence in (None, ResidencePolicy.MATERIALIZE_GLOBAL)
+    if not global_keys:
+        reads = {}
     issue = 0.0
     rates = (profile.compute.matrix_load_issue or {}).get("requests_per_us", {}).get("ldg", {})
     for n, count in reads.items():
@@ -103,12 +131,20 @@ def wave_selection(profile, stage, spec, strategy, occupancy, tensor, tile_exten
                else mem.l2_hit_latency_ns if tile_bytes <= quota.l2_cache_total_bytes else mem.hbm_zero_load_latency_ns)
     dependency = ((key_ops + lane_values * update + tree_alu) * units["ialu_u32"].true_latency_ticks
                   + shuffles * units["shfl"].true_latency_ticks) / quota.active_clock_mhz_burst
-    chain = (mem.hbm_zero_load_latency_ns / 1000 + batches * dependency + (batches-1) * warm_ns / 1000)
+    first_ns = mem.hbm_zero_load_latency_ns
+    if residence == ResidencePolicy.MATERIALIZE_GLOBAL and rows * row_keys_bytes <= quota.l2_cache_total_bytes:
+        first_ns = mem.l2_hit_latency_ns
+    if not global_keys:
+        first_ns = warm_ns = 0.0
+    chain = (first_ns / 1000 + batches * dependency + (batches-1) * warm_ns / 1000)
     chain *= occupancy.residency_waves_on_busiest_cu
     return {"primitive":"topk", "rows":rows, "columns":width, "k":k, "vector_elements":vector,
+            "input_shape":shape, "input_strides":strides, "input_dtype":dtype.value,
+            "input_residence":residence.value if residence else "external", "first_key_latency_ns":first_ns,
             "grid_blocks":occupancy.grid_blocks, "wave_jobs":jobs, "jobs_per_full_cta":jobs_per_cta,
             "serial_job_batches_per_full_cta":batches, "wave_size":wave,
             "shuffle_steps_per_job":shuffles, "scan_tile_elements":scan,
             "source_load_requests_by_lane_bytes":reads, "issued_lane_slots_by_unit":slots,
+            "compute_service_by_unit_us":compute_by_unit,
             "compute_service_us":compute, "issue_service_us":issue, "dependent_path_us":chain,
             "warm_row_latency_ns":warm_ns, "scope":"Source wave ownership and shuffle issue; cache hits and compiler combining remain estimates."}

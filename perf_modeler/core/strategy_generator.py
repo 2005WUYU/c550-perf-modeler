@@ -11,13 +11,15 @@ from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..schemas.kernel_schema import AlgorithmicDAG, KernelSpec, StrategyPoint
+from .attention_work import dense_online_attention_detail, online_tile_storage
 from .physical_layout import row_vector_element_bytes
 from .row_reduction import wave_row_candidates
 from .topk_service import selection_tiles
+from .row_topk_service import row_group_lanes
 from .row_gather import gather_wave_candidates
 from .linear_pointwise import linear_operands
 from . import pull_pointwise_service
-from .stage_graph import is_stage_standalone_kernel, materialize_row_grid_changes
+from .stage_graph import has_row_grid_pipeline, is_stage_standalone_kernel, materialize_row_grid_changes
 from ..schemas.types import (
     AxisRole,
     CommOrderPolicy,
@@ -71,11 +73,28 @@ def generate_candidate_strategies(
             spec, base, max_candidates_per_dag, wave_size, available_units,
             shared_limit=eff_shared, cu_count=eff_cus,
         )
+        if dag.dag_id == "row_resident_topk":
+            rows, columns = dag.axes
+            lanes = row_group_lanes(columns.extent, wave_size)
+            dag_points = list(dict.fromkeys(replace(point, tile_sizes=(
+                (rows.name, min(rows.extent, point.block_threads // lanes)),
+                (columns.name, columns.extent),
+            )) for point in dag_points))
         if panel_search:
             from .cooperative_panels import cooperative_panel_candidates
             dag_points.extend(cooperative_panel_candidates(dag, dag_points, available_units, shared_limit))
         generated = [*dag_points, *_independent_grid_candidates(dag, dag_points)]
-        if dag.dag_id == "fused_kernel" and "row_resident_epilogue" in spec.tags:
+        generated.extend(_complete_row_candidates(dag, dag_points, wave_size))
+        if len(dag.stages) == 1 and dense_online_attention_detail(spec, dag.stages[0], dag.axis_map()):
+            value = dag.axis_map()[dag.stages[0].active_axes[-2]]
+            if value.extent in value.tile_candidates:
+                # Compare each sampled ownership with computing QK only once.
+                # Keep the same head fold, sequence split and movement policy.
+                full_width = [replace(point, tile_sizes=tuple(
+                    (axis, value.extent if axis == value.name else size) for axis, size in point.tile_sizes
+                )) for point in generated]
+                generated = list(dict.fromkeys([*generated, *full_width]))
+        if has_row_grid_pipeline(spec, dag):
             generated = list(dict.fromkeys(materialize_row_grid_changes(dag, p) for p in generated))
         if (shared_tiles and MovementEngine.LSU_SCALAR_VEC in dag.movement_candidates
                 and tiled_transpose.operand_pair(dag, spec.tensor_map())):
@@ -85,6 +104,56 @@ def generate_candidate_strategies(
             generated.extend(arithmetic_candidates(spec, dag, generated, matrix_programs))
         all_points.extend(generated)
     return all_points
+
+
+def _complete_row_candidates(dag, points, wave):
+    """Keep a chain of reductions and its epilogue in the same CTA row domain."""
+    reducers = [stage for stage in dag.stages if stage.kind == StageKind.REDUCTION_LOOP]
+    if len(reducers) < 2 or any(stage.kind not in (
+            StageKind.SIMT_LOOP, StageKind.REDUCTION_LOOP, StageKind.GATHER_SCATTER) for stage in dag.stages):
+        return []
+    final = reducers[-1]
+    outer = final.active_axes[:-1]
+    if not outer or final.reduction_axes != final.active_axes[-1:]:
+        return []
+    if any(stage.active_axes[:len(outer)] != outer or not stage.reduction_axes
+           or set(outer).intersection(stage.reduction_axes) for stage in reducers):
+        return []
+
+    axes = dag.axis_map()
+    columns = axes[final.active_axes[-1]].extent
+    row = axes[outer[-1]]
+    if not any(a.access_mode == "write" and a.indexed_axes[:-1] == outer
+               and axes[a.indexed_axes[-1]].extent == columns for s in dag.stages for a in s.accesses):
+        return []
+    # An affine vector can share a symbolic axis name with a batch axis if
+    # their extents coincide. Its edge into the reducer identifies it as a
+    # column operand; that producer still needs the entire vector.
+    overrides = []
+    for stage in dag.stages:
+        if stage.kind != StageKind.SIMT_LOOP or len(stage.active_axes) > len(outer):
+            continue
+        outgoing = [e for e in dag.edges if e.src_stage_id == stage.stage_id]
+        if outgoing:
+            aliases = tuple((a, axes[a].extent) for a in stage.active_axes if a in outer
+                            and all(a not in e.indexed_axes for e in outgoing))
+            if aliases:
+                overrides.append((stage.stage_id, aliases))
+
+    templates = dict.fromkeys(replace(p, tile_sizes=()) for p in points
+                              if p.split_k == 1 and not p.stage_tile_sizes and
+                              all(r != ResidencePolicy.MATERIALIZE_GLOBAL for _, r in p.edge_residences))
+    full_tiles = {a.name: (1 if a.name in outer else a.extent) for a in dag.axes}
+    schedules = {}
+    for point in templates:
+        # The row collective assigns one or more complete waves to each row.
+        max_rows = min(row.extent, point.block_threads // wave)
+        for shift in range(max_rows.bit_length()):
+            rows = 1 << shift
+            full_tiles[row.name] = rows
+            schedules[replace(point, tile_sizes=tuple(full_tiles.items()), stage_tile_sizes=tuple(overrides))] = None
+    existing = set(points)
+    return [p for p in schedules if p not in existing]
 
 
 def _independent_grid_candidates(dag, points):
@@ -167,6 +236,12 @@ def _infer_default_dtypes(spec: KernelSpec, dag: AlgorithmicDAG) -> Tuple[Tuple[
 
 def _approx_strategy_smem_bytes(spec: KernelSpec, dag: AlgorithmicDAG, strategy: StrategyPoint) -> float:
     """估算候选点片上分块与边生命周期峰值字节数，用于在预算受限时避免超上限分块挤占主干配额。"""
+    if len(dag.stages) == 1 and dag.stages[0].op_counts.tile_rescaling_axis:
+        stage = dag.stages[0]
+        online = dense_online_attention_detail(spec, stage, dag.axis_map())
+        if online:
+            shared, _ = online_tile_storage(online, stage, strategy)
+            return shared
     tiles = strategy.tile_dict()
     res_map = strategy.residence_dict()
     tmap = spec.tensor_map()
@@ -373,6 +448,8 @@ def _bisect_tile_sequence(
     ]
     if sat_multi_blk:
         seed_indices.append(max(sat_multi_blk, key=lambda idx: (annotated[idx][3], annotated[idx][1])))
+        # At equal output area, also sample the tile that leaves the most room for resident CTAs.
+        seed_indices.append(max(sat_multi_blk, key=lambda idx: (annotated[idx][3], -annotated[idx][1])))
 
     # Seed 3: 最高网格填充度的瘦矩阵/小批次窄瓦片 (优先取同最大网格下计算密度更高的 K 分块)
     max_g_val = max(item[2] for item in annotated)
@@ -771,6 +848,8 @@ def _generate_for_single_dag(
     )
 
     mul_cands, acc_cands = _infer_default_dtypes(spec, dag)
+    online = dense_online_attention_detail(spec, dag.stages[0], dag.axis_map()) if len(dag.stages) == 1 else None
+    split_counts = tuple(s for s in dag.split_k_candidates if s > 1) or (2,)
 
     # 若契约涉及跨机 RDMA GPU 常驻轮询，同时枚举默认显存与 Finegrained 显存以验证硬剪枝拦截能力
     if spec.numerical_contract.requires_rdma_gpu_polling:
@@ -808,6 +887,15 @@ def _generate_for_single_dag(
         if cap_hit:
             break
         tile_pairs = tuple(zip(axis_names, t_vals))
+        tile_splits = split_counts
+        if online:
+            seq = dag.stages[0].reduction_axes[0]
+            length = online["sequence_capacity"]
+            if online["causal_upper_left"]:
+                length = min(length, online["query_length"])
+            # A split owns whole KV panels. Empty partitions add no parallel work.
+            panels = math.ceil(length / dict(tile_pairs)[seq])
+            tile_splits = tuple(s for s in split_counts if s <= panels)
         for blk_thr in dag.block_threads_candidates:
             if cap_hit:
                 break
@@ -858,7 +946,7 @@ def _generate_for_single_dag(
                                                             red_pol == ReductionPolicy.SPLIT_K_DETERMINISTIC
                                                             and has_reduction_axis
                                                         ):
-                                                            sk_list = tuple(s for s in dag.split_k_candidates if s > 1) or (2,)
+                                                            sk_list = tile_splits
                                                         else:
                                                             sk_list = (1,)
                                                         for sk in sk_list:

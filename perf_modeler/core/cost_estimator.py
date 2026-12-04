@@ -17,6 +17,7 @@ from ..calibration.math_library import implementation_math_service
 from .matrix_inputs import bind_materialized_matrix_inputs
 from .pull_pointwise_service import pull_pointwise_service
 from .shared_dot import panel_service as shared_dot_panel_service
+from .split_attention import combine_attention_service, split_attention_layout
 from .materialized_launches import local_resources, price_serial_launches, serial_compute_groups
 from ..schemas.kernel_schema import (
     AlgorithmicDAG,
@@ -39,6 +40,7 @@ from ..schemas.types import (
     StageKind,
     WaitPolicy,
 )
+from .attention_work import _projected_online_attention, online_attention_detail, online_ldg_packet_issue, panel_train_us
 from .atomic_spill_model import (
     evaluate_atomic_duration_us,
     evaluate_register_spill_duration,
@@ -49,15 +51,17 @@ from .comm_overlap_model import (
     estimate_comm_stage_us,
     synthesize_overlapped_comm,
 )
+from .column_contraction import column_contractions
 from .compute_model import (
     evaluate_compute_waves_duration,
     resolve_compute_unit_name,
 )
-from .constraint_pruner import derive_stage_occupancy
+from .constraint_pruner import derive_stage_occupancy, online_score_exchange_bytes
 from .memory_model import (
     compute_stage_traffic,
     evaluate_memory_subsystem_duration,
 )
+from .memory_traffic import tensor_row_stride_align_bytes
 from .prefix_scan import scan_schedules, scan_stage_cost
 from .specialized_stage_services import (
     apply_attention_stage_service,
@@ -66,9 +70,13 @@ from .specialized_stage_services import (
 from .mapped_row_service import (cooperative_row_service, fused_row_program, register_stream_program,
                                  row_epilogue_service, settle_register_stream)
 from .row_gather import row_operands, row_lookup_service
+from .row_reduction import shared_handoff_observation
+from .reduction_replay import reduction_replay_tiles
 from .linear_pointwise import pointwise_memory_issue
+from .matrix_issue import _load_rate
 from .indexed_store_issue import indexed_store_issue
 from .stage_graph import (
+    fused_row_owner,
     is_stage_standalone_kernel,
     resolve_atomic_contiguous_width,
     resolve_stage_axes,
@@ -173,6 +181,234 @@ def _empty_grid_floor(profile, block, grid):
     return value, points[i - 1 : i + 1]
 
 
+def _reduction_handoff(stage, dag, strategy, occ, profile, traffic, tmap, par_axes, red_axes, sustained):
+    """Map packed operands to lanes and price one CTA-local reduction tree."""
+    widths = strategy.tile_dict()
+    wave = profile.quota.wave_size
+    units = profile.compute.units
+    clock_mhz = profile.quota.active_clock_mhz_sustained if sustained else profile.quota.active_clock_mhz_burst
+    reduction_extent = math.prod(a.extent for a in red_axes)
+    length = math.ceil(reduction_extent / strategy.split_k)
+    if length <= 1 or "shfl" not in units:
+        return None
+
+    # The most fully indexed input determines the lane layout. A projected
+    # scalar operand can have an entirely different contiguous axis.
+    red_names = {a.name for a in red_axes}
+    reads = [a for a in stage.accesses if "read" in a.access_mode and red_names.intersection(a.indexed_axes)]
+    operand = max(reads, key=lambda a: len(a.indexed_axes), default=None)
+    contiguous = None
+    elem = strategy.mul_dtype.bytes_exact
+    width = strategy.vector_width_bytes
+    if operand is not None and operand.tensor_name in tmap:
+        tensor = tmap[operand.tensor_name]
+        elem = tensor.dtype.bytes_exact
+        width = min(width, tensor_row_stride_align_bytes(tensor, elem))
+        if tensor.physical_strides and len(tensor.physical_strides) == len(operand.indexed_axes):
+            contiguous = next((axis for axis, stride in reversed(tuple(zip(
+                operand.indexed_axes, tensor.physical_strides))) if stride == 1), None)
+        elif tensor.layout.value == "row_major" and tensor.stride_elements == 1:
+            contiguous = operand.indexed_axes[-1]
+    vector = max(1, int(width / elem)) if contiguous else 1
+    column = next((a for a in par_axes if a.name == contiguous), None)
+    rows = math.prod(min(a.extent, widths.get(a.name, 1)) for a in par_axes if a != column)
+    if not rows or not occ.grid_blocks:
+        return None
+    threads = strategy.block_threads
+    # A shuffle group uses contiguous, power-of-two lanes. Batch excess
+    # rows when they cannot all receive one independent group in this CTA.
+    lanes_available = max(1, threads // rows)
+    row_lanes = (lanes_available // wave * wave if lanes_available >= wave
+                 else 1 << (lanes_available.bit_length() - 1))
+    groups = min(rows, threads // row_lanes)
+    row_batches = math.ceil(rows / groups)
+    if column:
+        # Pack distinct output columns first. Surplus lanes compute partial
+        # sums across the contracted dimension for the same output pack.
+        columns = min(column.extent, widths.get(column.name, 1))
+        packs = math.ceil(columns / vector)
+        workers = min(length, max(1, row_lanes // packs))
+        lanes = min(workers, max(1, wave // packs))
+        partials = math.ceil(workers / lanes)
+        components = min(vector, columns)
+        participants = min(row_lanes, packs * workers)
+    else:
+        columns = 1
+        participants = min(row_lanes, math.ceil(length / vector))
+        lanes = min(participants, wave)
+        partials = math.ceil(participants / wave)
+        components = 1
+
+    hops = (lanes - 1).bit_length()
+    # A CTA broadcasts wave partials through shared memory only if several
+    # waves own the same result. Disjoint rows within a wave need no barrier.
+    cross_wave = partials > 1
+    waves_per_cta = (groups * math.ceil(participants / wave) if row_lanes >= wave
+                     else math.ceil(groups * row_lanes / wave))
+    words = math.ceil(strategy.acc_dtype.bits / 32)
+    shuffles = occ.grid_blocks * row_batches * waves_per_cta * hops * components * words
+    shared_bytes = 0
+    sync_us = 0.0
+    pair_us = None
+    if cross_wave:
+        pair_us, payload_us = shared_handoff_observation(profile, threads, occ.grid_blocks)
+        barrier_issue = math.ceil(math.ceil(threads / wave) / profile.quota.subcores_per_cu) / clock_mhz
+        sync_us = max(barrier_issue, (pair_us or 0.0) / 2) + (payload_us or 0.0)
+        # A column owner keeps its own partial. A row statistic can be consumed
+        # by every participating wave, so all row partials must be published.
+        published = partials - 1 if column else partials
+        outputs = math.prod(a.extent for a in par_axes) * strategy.split_k
+        shared_bytes = 2 * outputs * published * strategy.acc_dtype.bytes_exact
+
+    arithmetic = units.get("valu_f32" if strategy.acc_dtype.is_floating else "ialu_u32")
+    combine_ticks = arithmetic.true_latency_ticks if arithmetic else 0.0
+    ticks = hops * (words * units["shfl"].true_latency_ticks + combine_ticks)
+    ticks += (partials - 1).bit_length() * combine_ticks
+    # One explicitly declared SFU result per row is on the dependent tail.
+    # Only a fused consumer can put its normalization on this CTA's path.
+    row_sfu_ticks = 0.0
+    residences = strategy.residence_dict()
+    consumers = {e.dst_stage_id: residences.get(e.edge_id) for e in dag.edges if e.src_stage_id == stage.stage_id}
+    edges = {dst for dst, policy in consumers.items()
+             if policy in (ResidencePolicy.REGISTER_RETAIN, ResidencePolicy.REREAD_SOURCE)}
+    for node in dag.stages:
+        if node is stage or (strategy.split_k == 1 and node.stage_id in edges and node.active_axes == stage.active_axes):
+            # A per-element SFU in the reducer feeds a contributing value.
+            # A per-row result is only finalized after all split partials meet.
+            sfu_ticks = sum(units[u].true_latency_ticks for u, count in node.op_counts.per_iter_ops.items()
+                            if u.startswith("sfu_") and u in units and
+                            ((node is stage and count >= 1) or
+                             (strategy.split_k == 1 and math.isclose(count * reduction_extent, 1.0))))
+            row_sfu_ticks = max(row_sfu_ticks, sfu_ticks)
+    # A replayed input is consumed after the row statistic becomes available.
+    # The traffic ledger already includes the transfer; only the first
+    # load-to-use latency of that dependent pass is exposed here.
+    replay_us = 0.0
+    if strategy.split_k == 1 and ResidencePolicy.REREAD_SOURCE in consumers.values():
+        replayed = [traffic.operand_read_bytes.get(a.tensor_name, (0, 0))
+                    for a in reads if a.repeatable_on_reread]
+        if replayed:
+            hit = any(l2 for _, l2 in replayed)
+            replay_us = (profile.memory.l2_hit_latency_ns if hit else profile.memory.hbm_zero_load_latency_ns) / 1000
+    tail_us = (ticks + row_sfu_ticks) / clock_mhz + sync_us + replay_us
+    fraction = occ.active_cu_count / profile.quota.cu_count
+    shfl = units["shfl"]
+    peak = shfl.peak_rate_tops_sustained if sustained else shfl.peak_rate_tops_burst
+    issue_us = shuffles * shfl.work_per_wave_inst / (peak * fraction * 1e6)
+    shared_us = shared_bytes / (profile.memory.shared_bank_free_bw_gbs * fraction * 1000)
+    return dict(lanes_per_result=lanes, wave_partials_per_result=partials, shuffle_levels=hops,
+                shuffle_wave_instructions=shuffles, cta_barriers_per_batch=int(cross_wave),
+                barrier_pair_us=pair_us, shared_partial_bytes=shared_bytes, row_sfu_ticks=row_sfu_ticks,
+                replay_load_to_use_us=replay_us,
+                terminal_dependency_us=tail_us, shuffle_issue_us=issue_us, shared_service_us=shared_us,
+                dependent_path_us=tail_us * row_batches * occ.residency_waves_on_busiest_cu)
+
+
+def _online_panel_handoff(stage, dag, strategy, occ, profile, comp_us, clock_mhz):
+    """Expose the QK→probability→PV handoffs that cannot overlap another CTA."""
+    axis = dag.axis_map()[stage.op_counts.tile_rescaling_axis]
+    tile = strategy.tile_dict().get(axis.name, axis.extent)
+    panels = math.ceil(axis.extent / (tile * strategy.split_k))
+    pair, payload = shared_handoff_observation(profile, strategy.block_threads, occ.grid_blocks)
+    waves = math.ceil(strategy.block_threads / profile.quota.wave_size)
+    issue = 2 * math.ceil(waves / profile.quota.subcores_per_cu) / clock_mhz
+    pair_service = max(issue, pair or 0.0) + 2 * (payload or 0.0)
+    blocks = occ.max_blocks_on_busiest_cu
+    resident = occ.blocks_per_cu_residency
+    full, tail = divmod(blocks, resident)
+    other_cta_work = comp_us / max(1, blocks * panels)
+    exposed = sum(count * max(2 * math.ceil(size * waves / profile.quota.subcores_per_cu) / clock_mhz,
+                              pair_service - (size - 1) * other_cta_work)
+                  for size, count in ((resident, full), (tail, int(bool(tail)))) if count)
+    return dict(panels_per_cta=panels, barriers_per_panel=2, barrier_pair_us=pair,
+                pair_service_us=pair_service, resident_ctas_per_cu=resident,
+                unhidden_us=panels * exposed)
+
+
+def _schedule_score_panels(panel, strategy, waves, subcores, clock_mhz, kv_hbm_bytes, read_bw_by_cohort):
+    """Overlap the current score consumer with delivery of the next KV panel within its cohort."""
+    pair = panel["barrier_pair_us"] or 2 * math.ceil(waves / subcores) / clock_mhz
+    panels = panel["panels_on_longest_partition"]
+    deferred = strategy.pipeline_stages > 1 and strategy.wait_policy == WaitPolicy.DEFERRED
+    reuse = panel["reuse_barrier_between_panels_us"]
+    one_consumer = panel["one_cta_consumer_us"]
+    grid = sum(c["grid_ctas"] * c["repetitions"] for c in panel["cohorts"])
+    panel["service_us"] = 0.0
+    for cohort in panel["cohorts"]:
+        blocks = cohort["ctas_per_cu"]
+        # Keep both barrier issues and the transfer of the shared payload.
+        # Only the wait after publication can overlap independent CTA work.
+        available = (cohort["qk_us"] + cohort["pv_us"]) * (blocks - 1) / blocks
+        issue_us = 2 * math.ceil(blocks * waves / subcores) / clock_mhz
+        hidden = min(max(0.0, pair - issue_us), available)
+        cohort["score_barrier_wait_hidden_us_per_panel"] = hidden
+        cohort["barriers_us"] -= hidden
+        cohort["consumer_us"] -= hidden
+        local = panel_train_us(cohort["producer_us"], cohort["consumer_us"], panels, deferred, reuse)
+        minimum_blocks = cohort["grid_ctas"] // cohort["active_cus"]
+        shared_store = cohort["producer_shared_store_us"]
+        if not deferred and shared_store and minimum_blocks > 1:
+            # A waiting CTA can yield to a peer's arithmetic. Keep the LDS
+            # writes serialized with the consumers on the same shared port.
+            issue = max(0.0, cohort["producer_us"] - shared_store)
+            arithmetic = cohort["softmax_us"] + cohort["pv_us"]
+            overlap = min(issue, (minimum_blocks - 1) * arithmetic)
+            local -= (panels - 1) * overlap
+        service = local
+        ctas = cohort["grid_ctas"]
+        if ctas in read_bw_by_cohort:
+            cohort_bytes = kv_hbm_bytes * ctas / grid
+            hbm = cohort_bytes / (1000 * read_bw_by_cohort[ctas] * panels)
+            # A single resident CTA must wait for this wave's panel delivery.
+            # With several resident CTAs, one can consume while another loads.
+            # Bound the latter by the independent CTA chain and by the actual
+            # aggregate transfer, followed by the last receiving CTA's drain.
+            one_load = hbm if blocks == 1 else kv_hbm_bytes / (grid * panels * 1000 * read_bw_by_cohort[1])
+            if shared_store:
+                # A CU with one CTA has no peer to consume during delivery.
+                # Its load shares HBM with this cohort and its STS follows
+                # completion of the LDG. With peers, panel deliveries overlap.
+                one_store = shared_store / blocks
+                one_load = max(one_load, hbm / minimum_blocks)
+            else:
+                one_store = 0.0
+            ready = max(one_load + one_store, panel["one_cta_producer_us"])
+            dependency = panel_train_us(ready, one_consumer,
+                                        panels, deferred, reuse)
+            aggregate = panels * hbm + one_consumer
+            service = max(local, aggregate, dependency)
+            cohort.update(kv_hbm_bytes=cohort_bytes, kv_hbm_us_per_panel=hbm, one_cta_kv_hbm_us_per_panel=one_load,
+                          local_train_us=local, hbm_and_drain_us=aggregate, one_cta_dependency_us=dependency)
+        cohort["service_us"] = service
+        panel["service_us"] += cohort["repetitions"] * service
+
+
+def _column_reduction_service(tree, traffic, comp_res, mem_res, occ, profile, read_service):
+    """Projected and dense inputs feed the same column accumulators in a CTA."""
+    scalar, dense = traffic.scalar_wave_requests, traffic.dense_wave_requests
+    rates = (profile.compute.matrix_load_issue or {}).get("requests_per_us", {}).get("ldg", {})
+    if not scalar or not dense or not all(str(w) in rates for w in (*scalar, *dense)):
+        return 0.0
+    waves = mem_res.active_waves_chip / occ.active_cu_count
+    cu_fraction = occ.active_cu_count / profile.quota.cu_count
+
+    def issue_us(requests):
+        return sum(n / (_load_rate(rates[str(w)], waves)[0] * cu_fraction) for w, n in requests.items())
+
+    scalar_us, dense_us = issue_us(scalar), issue_us(dense)
+    # The scalar result depends on its LDG. Dense operands can arrive while
+    # it is computed, but both streams compete for the same LSU issue slots.
+    ready = max(read_service, scalar_us + dense_us, scalar_us + comp_res.projected_scalar_sfu_us)
+    # Waves publish their partials after the shuffle, then the owner reads
+    # them and stores the output. Price those phases once for the CTA cohort.
+    merge = max(tree["terminal_dependency_us"], tree["shuffle_issue_us"] + tree["shared_service_us"])
+    store = mem_res.t_mem_net_us - read_service
+    tree.update(scalar_ldg_wave_requests=scalar, dense_ldg_wave_requests=dense,
+                scalar_ldg_us=scalar_us, dense_ldg_us=dense_us, projected_sfu_us=comp_res.projected_scalar_sfu_us,
+                inputs_ready_us=ready, merge_us=merge, output_service_us=store)
+    return ready + merge + store
+
+
 def apply_native_activity_envelopes(stages, times, strategy, profile, inclusive, launch_occupancy, occupancy,
                                     *, add_entry_exit=True, framework_grids=None):
     """Account for entry/exit once and overlap complete empty-grid service with the compute body."""
@@ -226,8 +462,11 @@ def apply_native_activity_envelopes(stages, times, strategy, profile, inclusive,
             # Only the owner's external launch is outside the device interval.
             # A fused child's barriers and existing entry/exit service are inside it.
             body = sum(times[s.stage_id] for s in group) - owner.launch_sync_us + charge
-            if floor > body:
-                increment = floor - body
+            # The last admitted CTA still has to complete its dependent tree.
+            final_tail = max(((s.wave_reduction or {}).get("terminal_dependency_us", 0.0) for s in group),
+                             default=0.0)
+            if floor + final_tail > body:
+                increment = floor + final_tail - body
                 owner.native_activity_envelope = {
                     **(owner.native_activity_envelope or {}),
                     "empty_grid_service_floor_us": floor, "additional_grid_service_us": increment,
@@ -298,11 +537,15 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
     inclusive_stage_bodies = set()
     split_merge_settled = False
     retain_spill_settled = False
+    pending_reductions = {}
 
+    stage_by_id = {s.stage_id: s for s in dag.stages}
     materialized_dst_stages = {
         e.dst_stage_id
         for e in dag.edges
-        if res_map.get(e.edge_id) == ResidencePolicy.MATERIALIZE_GLOBAL
+        # A projected launch can read an external tensor in any of its stages.
+        # Only a producer inside this DAG can introduce another launch boundary.
+        if e.src_stage_id in stage_by_id and res_map.get(e.edge_id) == ResidencePolicy.MATERIALIZE_GLOBAL
     }
     intra_kernel_only_dst_stages = {
         e.dst_stage_id
@@ -326,7 +569,26 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
     eager_dispatches = spec.tags.get("eager_broadcast_dispatches", {})
     framework_grids = {}
     issued_row_gather_consumers = set()
-    stage_by_id = {s.stage_id: s for s in dag.stages}
+    row_owners = {} if standalone_stages else {
+        stage.stage_id: owner for stage in dag.stages
+        if (owner := fused_row_owner(dag, stage, default_strategy)) is not None
+    }
+    column_stages = {}
+    producer_tiles, row_tiles, edge_copies = (({}, {}, {}) if standalone_stages else
+                                              reduction_replay_tiles(spec, dag, default_strategy))
+    if not standalone_stages:
+        for contraction in column_contractions(spec, dag, default_strategy, q.wave_size):
+            for stage_id in (contraction.source_id, contraction.reducer_id, contraction.output_id):
+                if stage_id is not None:
+                    column_stages[stage_id] = contraction
+    row_reducers = {owner.stage_id for owner in row_owners.values()}
+    primitives = {p["id"]: p for p in spec.tags.get("primitive_contracts", ())}
+    program = fused_row_program(spec, dag, default_strategy, standalone_stages)
+    epilogue = spec.tags.get("row_resident_epilogue")
+    matching_row = epilogue and (
+        {pid for stage in dag.stages for pid in stage.primitive_ids} == {n["id"] for n in epilogue["instructions"]})
+    multi_pass_row = matching_row and epilogue.get("reduction_passes", 1) > 1
+    program_prices_row = program or (matching_row and not multi_pass_row)
     for idx, st in enumerate(dag.stages):
         strategy = default_strategy.for_stage(st.stage_id)
         if st.kind == StageKind.PREFIX_SCAN:
@@ -368,7 +630,7 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
                 st,
                 comm_bytes / chunks,
                 profile,
-                active_gpu_context=bool(compute_stage_indices),
+                active_gpu_context=bool(compute_stage_indices) or spec.tags.get("active_compute_context", False),
                 execution_scope="device_kernel" if active_copy or active_collective else "standalone_event",
                 protocol=protocol,
             )
@@ -438,8 +700,16 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             elem_bytes = primitive_operands[0]["elem_bytes"]
             strategy = replace(strategy, block_threads=dispatch["block"][0],
                                vector_width_bytes=dispatch["vector_elements"] * elem_bytes)
+        replay_tiles = producer_tiles.get(st.stage_id, {})
+        full_domain_copies = math.prod(math.ceil(axis_map[a].extent / width) for a, width in replay_tiles.items())
+        column = column_stages.get(st.stage_id) if not replay_tiles else None
+        launch_grid = column.grid_blocks if column else None
+        if (row_tiles or multi_pass_row) and not standalone_stages and strategy.split_k == 1:
+            launch_grid = occ.grid_blocks  # All row-local panels execute on the reduction CTA.
+        if dispatch:
+            launch_grid = math.prod(dispatch["grid"])
         st_occ = derive_stage_occupancy(dag, st, strategy, launch_occupancy.get(st.stage_id,occ), profile, standalone_stages,
-                                        spec=spec, launch_grid_blocks=math.prod(dispatch["grid"]) if dispatch else None)
+                                        spec=spec, launch_grid_blocks=launch_grid)
         standalone_stage = is_stage_standalone_kernel(dag, st, strategy, standalone_stages)
         is_new_kernel = (
             (standalone_stages and st.stage_id not in intra_kernel_only_dst_stages)
@@ -457,6 +727,14 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
                 retain_spill_settled = False
 
         par_axes, red_axes = resolve_stage_axes(dag, st, strategy, standalone_stages)
+        owner = row_owners.get(st.stage_id)
+        if (owner and len(st.active_axes) == 1 and any(
+                e.src_stage_id == st.stage_id and e.dst_stage_id == owner.stage_id
+                and e.indexed_axes == owner.reduction_axes for e in dag.edges)):
+            # One cast per column per row CTA. Projecting the source read on columns
+            # retains its unique footprint while accounting for reuse through L2.
+            outer, _ = resolve_stage_axes(dag, owner, strategy)
+            par_axes = [*outer, *par_axes]
         par_vol = math.prod((ax.extent for ax in par_axes), start=1)
         red_vol = math.prod((ax.extent for ax in red_axes), start=1)
 
@@ -471,6 +749,14 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
         )
 
         comp_pos = compute_pos_map.get(idx, 0)
+        # A projected QK/PV pair reduces a vector numerator and two row
+        # statistics. The generic split-MMA ledger assumes a scalar sum and
+        # embeds its dispatch in the merge interval.
+        projected_split = None
+        if (strategy.split_k > 1 and strategy.reduction_policy == ReductionPolicy.SPLIT_K_DETERMINISTIC
+                and strategy.acc_dtype == DType.FP32 and not framework_body and not split_merge_settled
+                and not spec.tags.get("separate_split_k_reduction") and len(dag.stages) == 1):
+            projected_split = _projected_online_attention(spec, st, axis_map)
         traffic, split_merge_settled = compute_stage_traffic(
             spec=spec,
             dag=dag,
@@ -483,12 +769,72 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             par_vol=par_vol,
             red_vol=red_vol,
             token_chunk_mult=token_chunk_mult,
-            split_merge_already_settled=split_merge_settled,
+            packed_contraction=bool(column and st.stage_id == column.source_id),
+            replay_tiles=replay_tiles,
+            edge_copies=edge_copies,
+            split_merge_already_settled=split_merge_settled or projected_split is not None,
             force_unfused_stages=standalone_stages,
             is_framework_body=framework_body,
             has_prev_compute_stage=(comp_pos > 0),
             has_next_compute_stage=(comp_pos + 1 < len(compute_stage_indices)),
         )
+        if projected_split and traffic.split_attention is None:
+            # Transfer the final store to the combine CTA. The partial CTA
+            # writes one FP32 state per split and reloads Q for its partition.
+            value_tile = strategy.tile_dict().get(st.active_axes[-2], projected_split["value_width"])
+            layout = split_attention_layout(projected_split, value_tile, strategy.split_k)
+            output_hbm = traffic.hbm_write_bytes
+            output_l2 = layout["rows"] * layout["value_width"] * traffic.out_elem_bytes - output_hbm
+            cache_budget = q.l2_cache_total_bytes * 0.85
+            workspace = layout["workspace_bytes"]
+            partial_l2 = workspace if workspace <= cache_budget else 0
+            partial_hbm = workspace - partial_l2
+            layout.update(partial_hbm_bytes=partial_hbm, partial_l2_bytes=partial_l2,
+                          output_hbm_write_bytes=output_hbm, output_l2_write_bytes=output_l2,
+                          output_element_bytes=traffic.out_elem_bytes)
+            traffic.hbm_write_bytes = partial_hbm
+            traffic.l2_only_bytes += partial_l2 - output_l2
+            traffic.out_elem_bytes = int(DType.FP32.bytes_exact)
+            query = st.accesses[0].tensor_name
+            q_hbm, q_l2 = traffic.operand_read_bytes[query]
+            query_bytes = layout["rows"] * projected_split["key_width"] * tmap[query].dtype.bytes_exact
+            repeated_q = query_bytes * layout["output_stripes"] * (strategy.split_k - 1)
+            cold_q = repeated_q * q_hbm / (q_hbm + q_l2) if query_bytes > cache_budget else 0.0
+            traffic.hbm_read_bytes += cold_q
+            traffic.l2_only_bytes += repeated_q - cold_q
+            traffic.operand_read_bytes[query] = q_hbm + cold_q, q_l2 + repeated_q - cold_q
+            traffic.split_attention = layout
+            traffic.extra_kernel_launches += 1
+
+        # An opaque online stage may have only the generic MMA merge
+        # estimate. Keep even that estimate after the main kernel's floors,
+        # with its embedded device dispatch accounted for by the launch path.
+        generic_online_merge_us = 0.0
+        if st.kind == StageKind.MMA_LOOP and st.op_counts.tile_rescaling_axis and traffic.split_merge_us:
+            generic_online_merge_us = traffic.split_merge_us - q.launch_overhead_device_us
+            traffic.split_merge_us = 0.0
+            traffic.extra_kernel_launches += 1
+
+        packet_issue = None
+        independent_packets = 0
+        if column:
+            if st.stage_id == column.reducer_id:
+                traffic.smem_rw_bytes += column.ledger["shared_partial_bytes"]
+            else:
+                is_source = st.stage_id == column.source_id
+                packet_issue = column.source_issue if is_source else column.output_issue
+                traffic.stage_vec_bytes = column.input_packet_bytes if is_source else column.output_packet_bytes
+                # Within one row all affine K/column addresses are independent.
+                # Outer rows reuse the CTA scratch and run in sequence.
+                independent_packets = packet_issue.groups / column.row_stripes
+        elif (st.kind == StageKind.MMA_LOOP and st.op_counts.tile_rescaling_axis
+              and strategy.movement_engine == MovementEngine.LDG_STS
+              and online_score_exchange_bytes(spec, dag, st, strategy, profile)):
+            online = online_attention_detail(spec, st, axis_map)
+            if online and "head_group_size" in online:
+                packet_issue, traffic.stage_vec_bytes = online_ldg_packet_issue(
+                    online, st, strategy, tmap, axis_map, q.wave_size)
+                independent_packets = packet_issue.groups
 
         mem_res = evaluate_memory_subsystem_duration(
             spec=spec,
@@ -499,17 +845,25 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             profile=profile,
             traffic=traffic,
             clk_ghz=clk_ghz,
+            packet_issue=packet_issue,
+            independent_packets=independent_packets,
             force_unfused_stages=standalone_stages,
         )
 
         work_stage = st
-        epilogue = epilogues.get(st.stage_id)
-        if (epilogue and epilogue.elem_dtype in (DType.FP16, DType.BF16)
-                and strategy.acc_dtype.precision_rank > epilogue.elem_dtype.precision_rank):
+        edge = epilogues.get(st.stage_id)
+        if (edge and edge.elem_dtype in (DType.FP16, DType.BF16)
+                and strategy.acc_dtype.precision_rank > edge.elem_dtype.precision_rank):
             # Both paths round the accumulator to the PyTorch intermediate dtype,
-            # then widen it for the consumer's arithmetic.
+            # then widen it for arithmetic. An explicit widening cast is already
+            # counted in the consuming expression.
             work = dict(st.op_counts.per_iter_ops)
-            work["cvt"] = work.get("cvt", 0.0) + 2.0
+            source = stage_by_id.get(edge.src_stage_id)
+            input_ids = set(source.primitive_ids) if source else set()
+            explicit_widen = any(p.get("op") == "cast" and p.get("output_dtypes") == [strategy.acc_dtype.value]
+                                 and input_ids.intersection(p["input_producers"])
+                                 for pid in st.primitive_ids if (p := primitives.get(pid)))
+            work["cvt"] = work.get("cvt", 0.0) + (1.0 if explicit_widen else 2.0)
             work_stage = replace(st, op_counts=replace(st.op_counts, per_iter_ops=work))
         comp_res = evaluate_compute_waves_duration(
             dag=dag,
@@ -527,6 +881,8 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             is_sustained=is_sustained,
             clk_ghz=clk_ghz,
             spec=spec,
+            contraction=column,
+            full_domain_copies=full_domain_copies,
             force_unfused_stages=standalone_stages,
         )
         pull_svc = pull_pointwise_service(spec, dag, strategy, st_occ, profile)
@@ -549,6 +905,7 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             store_issue_us = stores.get("selected_store_issue_us", stores.get("empirical_store_envelope_us", 0.0))
             mem_res.t_mem_net_us = max(mem_res.t_mem_net_us, comp_res.matrix_loop["panel_window_service_us"],
                                        comp_res.matrix_loop["global_load_issue_service_us"],
+                                       comp_res.matrix_loop.get("staged_l2_read_service_us", 0.0),
                                        store_issue_us)
         stage_lbs_map[st.stage_id] = max(mem_res.ideal_mem_us, comp_res.ideal_comp_us)
 
@@ -593,6 +950,7 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             ) ** (1.0 / p_eff)
         else:
             core_body_us = mem_res.t_mem_net_us + comp_res.t_comp_net_us
+        resource_us = core_body_us
 
         raw_skew = max(1.0, spec.dynamic_stats.sync_skew_ratio)
         if red_vol <= 1 and st.op_counts.serial_dep_unit is None:
@@ -617,21 +975,49 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             service = row_lookup["load_issue_service_us"]
             mem_res.t_mem_net_us = max(mem_res.t_mem_net_us, service)
             core_body_us = max(core_body_us, service)
-        core_body_us = apply_attention_stage_service(
-            spec=spec,
-            dag=dag,
-            st=st,
-            strategy=strategy,
-            st_occ=st_occ,
-            profile=profile,
-            mem_res=mem_res,
-            comp_res=comp_res,
-            tmap=tmap,
-            clk_ghz=clk_ghz,
-            t_spill_us=t_spill_us,
-            is_new_kernel=is_new_kernel,
-            core_body_us=core_body_us,
-        )
+        before_attention_us = core_body_us
+        staged_online = (st.kind == StageKind.MMA_LOOP and st.op_counts.tile_rescaling_axis in axis_map
+                         and strategy.movement_engine in (MovementEngine.BSM_DIRECT, MovementEngine.LDG_STS,
+                                                         MovementEngine.TMA_BULK))
+        shared_scores = staged_online and online_score_exchange_bytes(spec, dag, st, strategy, profile) > 0
+        # A wave that owns its QK rows consumes P directly in PV. The ordinary
+        # compute and memory services already price its arithmetic and KV loads.
+        if comp_res.attention_issue and (not staged_online or shared_scores):
+            core_body_us = apply_attention_stage_service(
+                spec=spec,
+                dag=dag,
+                st=st,
+                strategy=strategy,
+                st_occ=st_occ,
+                profile=profile,
+                mem_res=mem_res,
+                comp_res=comp_res,
+                tmap=tmap,
+                clk_ghz=clk_ghz,
+                t_spill_us=t_spill_us,
+                is_new_kernel=is_new_kernel,
+                core_body_us=core_body_us,
+            )
+        panel_handoff = None
+        attention = comp_res.attention_issue or {}
+        if shared_scores and strategy.block_threads > q.wave_size:
+            panel_handoff = _online_panel_handoff(st, dag, strategy, st_occ, profile, comp_res.t_comp_net_us,
+                                                  clk_ghz * 1000)
+            panel = attention.get("shared_panel_attention_service")
+            if panel:
+                kv = {access.tensor_name for access in st.accesses[1:3] if "read" in access.access_mode}
+                kv_hbm_bytes = sum(hbm for name, (hbm, _) in traffic.operand_read_bytes.items() if name in kv)
+                _schedule_score_panels(panel, strategy, comp_res.waves_per_blk, q.subcores_per_cu, clk_ghz * 1000,
+                                       kv_hbm_bytes, mem_res.hbm_read_bw_by_cohort_gbs)
+                # The detailed producer/consumer train already includes the
+                # first KV fill, readiness waits and final PV. Compare against
+                # raw resource service plus the exposed publication waits.
+                resource_body = before_attention_us - t_pipe_fill_us * skew_mult
+                core_body_us = max(resource_body + panel_handoff["unhidden_us"], panel["service_us"] + t_spill_us)
+                t_pipe_fill_us = panel_handoff["unhidden_us"]
+            else:
+                core_body_us += panel_handoff["unhidden_us"]
+                t_pipe_fill_us += panel_handoff["unhidden_us"]
         handled_spec_dag, wave_reduction, pointwise_requests, core_body_us, t_pipe_fill_us = apply_specialized_dag_service(
             spec=spec,
             dag=dag,
@@ -654,6 +1040,12 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             core_body_us=core_body_us,
             inclusive_stage_bodies=inclusive_stage_bodies,
             empty_grid_floor_fn=_empty_grid_floor,
+            fused_row_primitive=(primitives.get(st.primitive_ids[0])
+                                 if not standalone_stages and not dag.is_framework_baseline and not program_prices_row
+                                 and st.kind == StageKind.REDUCTION_LOOP and st.reduction_axes == st.active_axes[-1:]
+                                 and len(st.primitive_ids) == 1 else None),
+            row_owners=row_owners,
+            output_column_tile=row_tiles.get(st.stage_id),
         )
         if handled_spec_dag:
             pass
@@ -834,6 +1226,20 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
                         core_body_us = math.hypot(core_body_us, cold_gs_us)
 
         rep_cnt = max(1, st.repeat_count)
+        if (st.kind == StageKind.REDUCTION_LOOP and not framework_body and not column and not wave_reduction
+                and not (dag.is_framework_baseline and st.primitive_ids)
+                and strategy.reduction_policy in (ReductionPolicy.WAVE_SHUFFLE, ReductionPolicy.SPLIT_K_DETERMINISTIC)):
+            tree = _reduction_handoff(st, dag, strategy, st_occ, profile, traffic, tmap, par_axes, red_axes, is_sustained)
+            if tree:
+                # The last contributing load precedes the shuffle tree. Stores
+                # for other outputs and the issue of other CTAs can overlap it.
+                reads = traffic.hbm_read_bytes + traffic.l2_only_bytes
+                read_service = mem_res.t_mem_net_us * reads / max(1.0, reads + traffic.hbm_write_bytes)
+                service = max(tree["shuffle_issue_us"], tree["shared_service_us"], tree["dependent_path_us"])
+                floor = max(service, read_service + tree["terminal_dependency_us"],
+                            _column_reduction_service(tree, traffic, comp_res, mem_res, st_occ, profile, read_service))
+                pending_reductions[st.stage_id] = (tree, max(0.0, floor - resource_us) * rep_cnt,
+                                                    service * rep_cnt, rep_cnt)
         operands = row_operands(spec, st) if strategy.gather_rows_per_cta or not standalone_stages else None
         if operands:
             consumers = {e.dst_stage_id for e in dag.edges if e.src_stage_id == st.stage_id
@@ -861,25 +1267,19 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             rates = (profile.compute.matrix_load_issue or {}).get("requests_per_us", {}).get("ldg", {})
             if rates:
                 from collections import Counter
-                from .matrix_issue import _load_rate
-
                 cu_frac = st_occ.active_cu_count / float(max(1, q.cu_count))
                 total_waves = st_occ.grid_blocks * max(1, strategy.block_threads // q.wave_size)
-                loads = Counter()
-                for acc in st.accesses:
-                    if "read" not in acc.access_mode or acc.tensor_name not in tmap:
-                        continue
-                    eb = max(1, int(round(tmap[acc.tensor_name].dtype.bytes_exact)))
-                    w_b = eb if acc.is_indirect_gather else min(16, max(eb, strategy.vector_width_bytes))
-                    for cand_w in (1, 2, 4, 8, 16):
-                        if w_b <= cand_w and str(cand_w) in rates:
-                            w_b = cand_w
-                            break
-                    else:
-                        w_b = 16
-                    loads[w_b] += total_waves
-                if len(loads) == 1:
-                    loads[8 if "8" in rates else 4] += total_waves
+                loads = Counter(traffic.gather_wave_requests)
+                if not loads:
+                    for acc in st.accesses:
+                        if "read" not in acc.access_mode or acc.tensor_name not in tmap:
+                            continue
+                        eb = max(1, int(round(tmap[acc.tensor_name].dtype.bytes_exact)))
+                        w_b = eb if acc.is_indirect_gather else min(16, max(eb, strategy.vector_width_bytes))
+                        w_b = next((width for width in (1, 2, 4, 8, 16) if w_b <= width and str(width) in rates), 16)
+                        loads[w_b] += total_waves
+                    if len(loads) == 1:
+                        loads[8 if "8" in rates else 4] += total_waves
                 if loads:
                     waves_per_cu = max(
                         1.0,
@@ -951,6 +1351,34 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             rep_flops = comp_res.total_logical_flops
             extra_launches_eff = traffic.extra_kernel_launches
 
+        if traffic.split_attention:
+            layout = traffic.split_attention
+            partial_activity = profile.native_activity_envelope(strategy.block_threads, st_occ.grid_blocks)
+            partial_floor, _ = _empty_grid_floor(profile, strategy.block_threads, st_occ.grid_blocks)
+            partial_body = max(core_body_us + rep_cnt * partial_activity["estimate_us"], rep_cnt * partial_floor)
+            partial = {
+                "body_us": partial_body, "grid_blocks": st_occ.grid_blocks, "block_threads": strategy.block_threads,
+                "workspace_write_bytes": layout["workspace_bytes"], "hbm_read_bytes": traffic.hbm_read_bytes,
+                "hbm_write_bytes": traffic.hbm_write_bytes, "l2_bytes": traffic.l2_only_bytes,
+                "empty_activity_observation": partial_activity, "empty_grid_floor_us": partial_floor,
+            }
+            combine = combine_attention_service(layout, profile, sustained=is_sustained)
+            floor, _ = _empty_grid_floor(profile, combine["block_threads"], combine["grid_blocks"])
+            combine["empty_grid_floor_us"] = floor
+            combine["body_us"] = max(combine["body_us"], floor)
+            comp_res.attention_issue["split_kv"] = {**layout, "partial": partial, "combine": combine}
+            core_body_us = partial_body + rep_cnt * combine["body_us"]
+            rep_mem_net_us += rep_cnt * combine["memory_service_us"]
+            rep_comp_net_us += rep_cnt * combine["compute_service_us"]
+            total_hbm_b += rep_cnt * (combine["hbm_read_bytes"] + combine["hbm_write_bytes"])
+            l2_only_b += rep_cnt * combine["l2_bytes"]
+            for unit, count in combine["scalar_work_by_unit"].items():
+                comp_res.work_by_unit[unit] = comp_res.work_by_unit.get(unit, 0) + count
+            stage_lbs_map[st.stage_id] += rep_cnt * combine["ideal_resource_us"]
+        elif generic_online_merge_us:
+            core_body_us += rep_cnt * generic_online_merge_us
+            rep_split_us += rep_cnt * generic_online_merge_us
+
         launch_us = _compute_kernel_launch_overhead_us(
             spec=spec,
             profile=profile,
@@ -978,6 +1406,19 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
         )
         if (st.stage_id in register_epilogues and not is_new_kernel) or lane_local_fused_stage:
             launch_us = 0.0  # Same lane, no intermediate CTA barrier or device launch.
+        if not is_new_kernel and (owner or st.stage_id in row_reducers):
+            links = [e for e in dag.edges if st.stage_id in (e.src_stage_id, e.dst_stage_id)]
+            if all(res_map.get(e.edge_id) in {ResidencePolicy.REGISTER_RETAIN, ResidencePolicy.REREAD_SOURCE}
+                   for e in links):
+                launch_us = 0.0  # The reduction service already includes its internal rendezvous.
+        if column and not is_new_kernel and st.stage_id == column.reducer_id:
+            # Each wave issues the barrier. This is its issue floor; shared
+            # transfer and arithmetic service are already in the compute ledger.
+            barrier_waves = column.ledger["cta_barriers"] * math.ceil(strategy.block_threads / q.wave_size)
+            launch_us = math.ceil(barrier_waves / (st_occ.active_cu_count * q.subcores_per_cu)) / (clk_ghz * 1000)
+            wave_reduction = dict(column.ledger, barrier_issue_us=launch_us)
+        elif column and not is_new_kernel and st.stage_id == column.output_id:
+            launch_us = 0.0  # The final accumulator stays with its column owner.
         if extra_launches_eff > 0:
             kernel_launches += extra_launches_eff
 
@@ -1037,7 +1478,9 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
                     "allocated_registers_per_thread": st_occ.allocated_registers_per_thread,
                     "resident_ctas_per_cu": st_occ.blocks_per_cu_residency,
                 } if standalone_stage and st.kind == StageKind.REDUCTION_LOOP else None),
-                pointwise_issue=asdict(comp_res.pointwise_issue) if comp_res.pointwise_issue else None,
+                pointwise_issue=({**asdict(comp_res.pointwise_issue),
+                                  **({"broadcast_reads": traffic.broadcast_reads} if traffic.broadcast_reads else {})}
+                                 if comp_res.pointwise_issue else None),
                 pointwise_memory_issue=pointwise_requests,
                 native_activity_envelope=(pull_svc["empty_activity_observation"] if pull_svc else None),
                 framework_dispatch=dispatch,
@@ -1046,14 +1489,13 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
                     "grid_blocks": st_occ.grid_blocks,
                     "k_iterations_per_cta": comp_res.num_k_tiles,
                     "total_cta_iterations": st_occ.grid_blocks * comp_res.num_k_tiles,
+                    **({"panel_barriers": panel_handoff} if panel_handoff else {}),
                     **({"attention_issue": comp_res.attention_issue} if comp_res.attention_issue else {}),
                 } if st.kind == StageKind.MMA_LOOP or comp_res.attention_issue else None),
             )
         )
         stage_times_map[st.stage_id] = stage_total_us
 
-    program = fused_row_program(spec, dag, default_strategy, standalone_stages)
-    epilogue = spec.tags.get("row_resident_epilogue")
     reducer = next((s for s in dag.stages if s.kind == StageKind.REDUCTION_LOOP
                     and s.reduction_axes and len(s.reduction_axes) == 1), None) if epilogue else None
     if (epilogue and reducer and dag.dag_id == "fused_kernel" and kernel_launches == 1
@@ -1075,11 +1517,13 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
         last.stage_total_us = round(last.stage_total_us + extra, 3)
         last.wave_reduction = {**row,"body_us":service+row["empty_kernel_body_us"],"in_kernel_service_us":service}
         stage_times_map[last.stage_id] += extra
+        pending_reductions.clear()
     if program and kernel_launches == 1 and {"shfl", "valu_f32"} <= profile.compute.units.keys():
         # The map and its reduction run in one launch. Its inclusive transfer
         # and instruction service overlap the stage estimates already in the
         # ledger. Charge only the uncovered service and one activity envelope.
         physical = cooperative_row_service(program, dag.stages[-1], default_strategy, st_occ, profile)
+        pending_reductions.clear()
         dispatch = stage_breakdowns[0].launch_sync_us
         previous_body = sum(stage_times_map.values()) - dispatch
         physical["previous_stage_service_us"] = previous_body
@@ -1095,6 +1539,20 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             last.wave_reduction = physical
             last.stage_total_us = round(last.stage_total_us + extra, 3)
             stage_times_map[last.stage_id] += extra
+
+    # Whole-launch row services above include their reduction. Settle only the
+    # remaining stage-owned trees, including local partials of a split reduction.
+    if pending_reductions:
+        for stage in stage_breakdowns:
+            if stage.stage_id in pending_reductions and not stage.wave_reduction:
+                tree, extra, service, repeats = pending_reductions[stage.stage_id]
+                stage.wave_reduction = tree
+                stage.smem_bytes += repeats * tree["shared_partial_bytes"]
+                stage.comp_net_us = round(max(stage.comp_net_us, service), 3)
+                stage.work_by_unit["shfl"] = max(stage.work_by_unit.get("shfl", 0.0),
+                    repeats * tree["shuffle_wave_instructions"] * profile.compute.units["shfl"].work_per_wave_inst)
+                stage_times_map[stage.stage_id] += extra
+                stage.stage_total_us = round(stage_times_map[stage.stage_id], 3)
 
     if not framework_body or (profile.supplement or {}).get("empty_grid_service"):
         apply_native_activity_envelopes(

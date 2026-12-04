@@ -21,9 +21,10 @@ from ..schemas.kernel_schema import (
 from ..schemas.profile_schema import HardwareProfile
 from ..schemas.types import DType, ResidencePolicy, StageKind, WaveRoleMode
 from .matrix_issue import matrix_issue_ledger
-from .attention_work import attention_work, online_attention_detail
+from .attention_work import attention_work, online_attention_detail, online_rescale_elements
 from .memory_model import MemoryDurationResult, StageTrafficStats
 from .stage_graph import PointwiseIssue, pointwise_issue
+from .column_contraction import ColumnContraction
 
 
 @dataclass
@@ -41,6 +42,7 @@ class ComputeDurationResult:
     num_k_tiles: int
     is_single_buf_smem_loop: bool
     waves_per_blk: int
+    projected_scalar_sfu_us: float = 0.0
 
 
 def resolve_compute_unit_name(raw_key: str, strategy: StrategyPoint) -> str:
@@ -144,6 +146,8 @@ def evaluate_compute_waves_duration(
     is_sustained: bool,
     clk_ghz: float,
     spec: Optional[KernelSpec] = None,
+    contraction: Optional[ColumnContraction] = None,
+    full_domain_copies: int = 1,
     force_unfused_stages: bool = False,
 ) -> ComputeDurationResult:
     """统计阶段逻辑指令与硬件分块填充，按最忙 CU 的驻留波次逐波合成净计算耗时 T_comp_net。"""
@@ -158,6 +162,14 @@ def evaluate_compute_waves_duration(
     total_iter_vol = par_vol * red_vol
     group_width = strategy.linear_vector_elements or strategy.row_vector_elements or strategy.axis_vector_elements
     issue = pointwise_issue(par_axes, strategy, q.wave_size) if group_width else None
+    scalar_slots = None
+    if contraction:
+        if stage.stage_id == contraction.source_id:
+            issue, scalar_slots = contraction.source_issue, contraction.source_scalar_slots
+        elif stage.stage_id == contraction.output_id:
+            issue, scalar_slots = contraction.output_issue, contraction.output_scalar_slots
+        else:
+            scalar_slots = contraction.reduction_slots
     raw_unit_ops: Dict[str, float] = {}
     for u_key, cnt in stage.op_counts.per_iter_ops.items():
         resolved_u = resolve_compute_unit_name(u_key, strategy)
@@ -203,13 +215,31 @@ def evaluate_compute_waves_duration(
                 if stage.op_counts.per_iter_ops.get("cvt", 0.0) < 0.02:
                     raw_unit_ops["cvt"] = raw_unit_ops.get("cvt", 0.0) + dequant_elems
 
+    attention = online_attention_detail(spec, stage, axis_map)
+    dense_attention = attention and "head_group_size" in attention
+    if dense_attention:
+        value_axis = stage.active_axes[-2]
+        stripes = math.ceil(attention["value_width"] / tiles[value_axis])
+        # Each output stripe computes its own scores, mask and softmax. The
+        # matrix ledger below already counts its independent QK instructions.
+        for key, per_point in stage.op_counts.per_iter_ops.items():
+            if key != "mma_auto":
+                raw_unit_ops[resolve_compute_unit_name(key, strategy)] += (stripes - 1) * per_point * total_iter_vol
     # 在线分块重缩放附加原语计数
     if stage.op_counts.tile_rescaling_unit and stage.op_counts.tile_rescaling_axis:
         r_ax = stage.op_counts.tile_rescaling_axis
         if r_ax in axis_map:
             t_red = max(1, tiles.get(r_ax, axis_map[r_ax].extent))
-            steps = math.ceil(axis_map[r_ax].extent / (t_red * max(1, strategy.split_k)))
-            rescale_ops = par_vol * steps * stage.op_counts.tile_rescaling_ops_per_step
+            if dense_attention:
+                rescale_ops = online_rescale_elements(attention, t_red, strategy.split_k)
+                # Causal source counts encode the live-score fraction already
+                # enumerated by online_rescale_elements. Rectangular panels
+                # retain the declared operations per carried output element.
+                if not attention["causal_upper_left"]:
+                    rescale_ops *= stage.op_counts.tile_rescaling_ops_per_step
+            else:
+                steps = math.ceil(axis_map[r_ax].extent / (t_red * max(1, strategy.split_k)))
+                rescale_ops = par_vol * steps * stage.op_counts.tile_rescaling_ops_per_step
             ru = resolve_compute_unit_name(stage.op_counts.tile_rescaling_unit, strategy)
             raw_unit_ops[ru] = raw_unit_ops.get(ru, 0.0) + rescale_ops
             if reports_flops(ru):
@@ -218,13 +248,12 @@ def evaluate_compute_waves_duration(
     matrix_loop = None
     matrix_unit = None
     attention_issue = None
-    attention = online_attention_detail(spec, stage, axis_map)
     if attention and "pv_probability_components" in attention and strategy.mul_dtype != DType.BF16:
         attention = dict(attention, pv_probability_components=1)
     if attention and stage.kind == StageKind.MMA_LOOP and attention.get("pv_probability_components", 1) > 1:
         # Each output stripe recomputes its softmax. Round the leading term,
         # then widen, subtract and round each residual before the PV contractions.
-        vector_work = attention_work(attention, stage.active_axes, tiles)
+        vector_work = attention_work(attention, stage.active_axes, tiles, split_k=strategy.split_k)
         scores = vector_work["qk_issued_flops"] // (2 * attention["key_width"])
         residuals = attention["pv_probability_components"] - 1
         raw_unit_ops["cvt"] = raw_unit_ops.get("cvt", 0) + scores * (1 + 2 * residuals)
@@ -233,9 +262,11 @@ def evaluate_compute_waves_duration(
     padded_unit_ops: Dict[str, float] = {}
     for u_name, ops_val in raw_unit_ops.items():
         u_spec = comp_p.units.get(u_name)
-        if attention and (u_name.startswith("mma_") or u_name == "vfma_f32"):
+        # In a matrix stage the vector FMA rescales the carried PV output.
+        # Only the contraction unit owns the QK/PV instruction ledger.
+        if attention and (u_name.startswith("mma_") or (stage.kind != StageKind.MMA_LOOP and u_name == "vfma_f32")):
             atom = u_spec.mma_tile_mnk if u_spec else None
-            attention_issue = attention_work(attention, stage.active_axes, tiles, atom)
+            attention_issue = attention_work(attention, stage.active_axes, tiles, atom, split_k=strategy.split_k)
             padded_unit_ops[u_name] = attention_issue["qk_issued_flops"] + attention_issue["pv_issued_flops"]
             continue
         if u_spec and u_spec.mma_tile_mnk is not None and len(par_axes) >= 1:
@@ -247,7 +278,8 @@ def evaluate_compute_waves_duration(
                 matrix_unit = u_spec
                 matrix_loop = matrix_issue_ledger(u_spec, strategy, occ, profile, par_axes, k_axis, traffic,
                                                   panels, spec=spec, dag=dag, stage=stage, unfused=force_unfused_stages,
-                                                  sustained=is_sustained, compiled=compiled)
+                                                  memory_service_us=mem_res.t_mem_net_us, sustained=is_sustained,
+                                                  compiled=compiled)
                 # Count on the physical fragment grid. Preserve the number of contractions
                 # per logical point for stages that contain more than one matrix operation.
                 padded_unit_ops[u_name] = (matrix_loop["mma_wave_instructions"] * u_spec.work_per_wave_inst
@@ -263,12 +295,25 @@ def evaluate_compute_waves_duration(
             pad_k = math.ceil((red_vol / max(1, strategy.split_k)) / hk) * hk * max(1, strategy.split_k)
             pad_ratio = (pad_m / max(1, eff_m)) * (pad_n / max(1, eff_n)) * (pad_k / max(1, red_vol))
             padded_unit_ops[u_name] = ops_val * pad_ratio
+        elif scalar_slots is not None:
+            # Element arithmetic occupies vector scalar slots. Address decoding
+            # is issued only once per packet, including the last masked wave.
+            counted_indices = 0
+            issued_indices = 0
+            if issue and u_name == "ialu_u32" and traffic.layout_plan:
+                address_ops = traffic.layout_plan.extra_index_int_ops
+                counted_indices = address_ops * issue.groups
+                issued_indices = address_ops * issue.issued_lane_slots
+            padded_unit_ops[u_name] = (ops_val - counted_indices) * scalar_slots / total_iter_vol + issued_indices
         elif issue:
             # Predicated-off lanes still consume the issue slot. The logical
             # operation count exposed in reports is kept independent of this.
             padded_unit_ops[u_name] = ops_val * issue.issued_lane_slots / issue.groups
         else:
             padded_unit_ops[u_name] = ops_val
+
+    if contraction and stage.stage_id == contraction.reducer_id and contraction.ledger["shuffle_lane_slots"]:
+        padded_unit_ops["shfl"] = contraction.ledger["shuffle_lane_slots"]
 
     arithmetic = (matrix_loop or {}).get("arithmetic_schedule")
     if arithmetic:
@@ -281,6 +326,39 @@ def evaluate_compute_waves_duration(
         u_spec = comp_p.units.get(u_name, comp_p.units["vfma_f32"])
         pk = u_spec.peak_rate_tops_sustained if is_sustained else u_spec.peak_rate_tops_burst
         ideal_comp_us = max(ideal_comp_us, (ops_val / (pk * 1e12)) * 1e6)
+
+    # Physical access and butterfly instructions do not change source FLOPs.
+    extra_issue = {}
+    projected_sfus = set()
+    if traffic.projected_address_ops:
+        extra_issue["ialu_u32"] = traffic.projected_address_ops
+    if traffic.indirect_row_addresses:
+        extra_issue["imad_u32"] = traffic.indirect_row_addresses
+    if traffic.gather_shuffle_slots:
+        extra_issue["shfl"] = traffic.gather_shuffle_slots
+        if strategy.acc_dtype == DType.FP32 and any(u in raw_unit_ops for u in ("vfma_f32", "valu_f32")):
+            extra_issue["valu_f32"] = traffic.gather_redundant_fold_slots
+    for unit, per_point in stage.op_counts.per_iter_ops.items():
+        if not unit.startswith("sfu_") or not 0 < per_point < 1:
+            continue
+        # Only a whole number of SFU operations per broadcast input point
+        # identifies this domain. A per-output scalar tail has a different
+        # projection and already belongs to the row reduction.
+        per_output = per_point * red_vol
+        if round(per_output) and math.isclose(per_output, round(per_output)):
+            continue
+        multipliers = {slots for omitted, slots in traffic.scalar_read_domains
+                       if round(per_point * omitted) and math.isclose(per_point * omitted, round(per_point * omitted))}
+        if len(multipliers) == 1:
+            extra_issue[unit] = raw_unit_ops[unit] * (multipliers.pop() - 1)
+            projected_sfus.add(unit)
+    for unit, extra in extra_issue.items():
+        padded_unit_ops[unit] = padded_unit_ops.get(unit, 0.0) + extra
+        raw_unit_ops[unit] = raw_unit_ops.get(unit, 0.0) + extra
+
+    if full_domain_copies > 1:
+        raw_unit_ops = {u: n * full_domain_copies for u, n in raw_unit_ops.items()}
+        padded_unit_ops = {u: n * full_domain_copies for u, n in padded_unit_ops.items()}
 
     num_k_tiles = 1
     if red_axes:
@@ -321,6 +399,7 @@ def evaluate_compute_waves_duration(
 
     b_total = occ.max_blocks_on_busiest_cu
     t_comp_waves_us = 0.0
+    projected_scalar_sfu_us = 0.0
     t_unhidden_barrier_us = 0.0
     dominant_unit = "none"
     dom_time = -1.0
@@ -364,6 +443,10 @@ def evaluate_compute_waves_duration(
                 ilp = simt_ilp
 
             active_unit_waves = w_active_cu
+            if contraction and issue:
+                active_unit_waves = b_w * math.ceil(issue.max_working_lanes_per_cta / q.wave_size)
+            elif contraction and contraction.staged_products:
+                active_unit_waves = b_w * math.ceil(contraction.output_issue.max_working_lanes_per_cta / q.wave_size)
             if matrix_loop and u_spec.mma_tile_mnk:
                 active_unit_waves = b_w * matrix_loop["mma_waves_per_cta"]
                 if matrix_loop["scope"] == "native_output_fragments":
@@ -374,6 +457,8 @@ def evaluate_compute_waves_duration(
             eff_cu_rate = max(1e6, pk_cu * min(subcore_cap, sat_eff))
 
             u_us = (b_w * ops_per_block / eff_cu_rate) * 1e6
+            if u_name in projected_sfus:
+                projected_scalar_sfu_us += repeat_waves * u_us
             wave_unit_times.append((u_name, u_us))
 
         if wave_unit_times:
@@ -414,6 +499,20 @@ def evaluate_compute_waves_duration(
                 t_comp_waves_us += repeat_waves * t_acc
             else:
                 t_comp_waves_us += repeat_waves * t_acc
+
+    if contraction and stage.stage_id == contraction.reducer_id:
+        # Independent columns can hide latency, but a CTA must finish the
+        # longest worker carry followed by its owner's serial merge.
+        unit_name = resolve_compute_unit_name(next(iter(stage.op_counts.per_iter_ops)), strategy)
+        if unit_name in comp_p.units:
+            chain_ticks = contraction.ledger["longest_accumulator_chain"] * comp_p.units[unit_name].true_latency_ticks
+            serial_rows_us = contraction.rows_per_cta * chain_ticks / (clk_ghz * 1000)
+            t_comp_waves_us = max(t_comp_waves_us, serial_rows_us)
+    if contraction and smem_rw_b:
+        # Both full-product staging and worker exchange use the shared port.
+        shared_bw_per_cu = mem_p.shared_bank_free_bw_gbs / q.cu_count
+        shared_service = smem_bytes_per_blk * occ.max_blocks_on_busiest_cu / (1000 * shared_bw_per_cu)
+        t_comp_waves_us = max(t_comp_waves_us, shared_service)
 
     if matrix_loop:
         # All CTAs must finish. Mean work per scheduled block can hide a full
@@ -473,6 +572,13 @@ def evaluate_compute_waves_duration(
         if dominant_unit == "none":
             dominant_unit = stage.op_counts.serial_dep_unit
 
+    if attention_issue and attention_issue["mode"] == "mma":
+        # Report the issued QK/PV atom slots, including stripe recomputation
+        # and inactive lanes. The logical arithmetic and ideal time above
+        # still describe the source operation.
+        attention_unit = resolve_compute_unit_name("mma_auto", strategy)
+        raw_unit_ops[attention_unit] = padded_unit_ops[attention_unit]
+
     return ComputeDurationResult(
         t_comp_net_us=t_comp_waves_us,
         t_unhidden_barrier_us=t_unhidden_barrier_us,
@@ -486,4 +592,5 @@ def evaluate_compute_waves_duration(
         num_k_tiles=num_k_tiles,
         is_single_buf_smem_loop=is_single_buf_smem_loop,
         waves_per_blk=waves_per_blk,
+        projected_scalar_sfu_us=projected_scalar_sfu_us,
     )

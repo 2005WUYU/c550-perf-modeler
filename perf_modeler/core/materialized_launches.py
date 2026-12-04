@@ -4,8 +4,11 @@ from collections import defaultdict
 from dataclasses import replace
 from math import prod
 
-from ..schemas.types import ResidencePolicy, StageKind
-from .stage_graph import resolve_stage_axes
+from ..schemas.types import CommOrderPolicy, ResidencePolicy, StageKind
+from .stage_graph import has_row_grid_pipeline, materialize_row_grid_changes, resolve_stage_axes
+
+
+_TRANSPORT = {StageKind.COLLECTIVE_COMM, StageKind.P2P_RDMA, StageKind.DMA_COPY}
 
 
 def launch_partition(dag, strategy):
@@ -79,8 +82,14 @@ def project_launch(spec, dag, members, policy):
         active.update(local.indexed_axes)
         edges.append(local)
     local_dag = replace(dag, axes=[a for a in dag.axes if a.name in active], stages=stages, edges=edges)
+    if (dag.dag_id == "serial_row_epilogue" and len(stages) == 1
+            and stages[0].primitive_ids == tuple(i["id"] for i in spec.tags["row_resident_epilogue"]["instructions"])):
+        local_dag = replace(local_dag, dag_id="row_resident_epilogue")
+    tags = spec.tags
+    if any(s.kind in _TRANSPORT for s in stages) and any(s.kind not in _TRANSPORT for s in dag.stages):
+        tags = {**tags, "active_compute_context": True}
     local_spec = replace(
-        spec, tensors=[t for t in spec.tensors if t.name in names], candidate_dags=[local_dag]
+        spec, tensors=[t for t in spec.tensors if t.name in names], candidate_dags=[local_dag], tags=tags,
     )
     return local_spec, local_dag
 
@@ -98,10 +107,31 @@ def project_strategy(point, local_dag):
                    edge_residences=placements, launch_strategies=())
 
 
+def full_row_tiles(dag):
+    """Map one reduction CTA to a row, including pointwise uses of its column axis."""
+    reducers = [s for s in dag.stages if s.kind == StageKind.REDUCTION_LOOP]
+    if len(reducers) != 1 or any(s.kind not in (StageKind.REDUCTION_LOOP, StageKind.SIMT_LOOP) for s in dag.stages):
+        return ()
+    reducer, = reducers
+    if len(reducer.active_axes) < 2 or reducer.reduction_axes != reducer.active_axes[-1:]:
+        return ()
+    axes = dag.axis_map()
+    outer = reducer.active_axes[:-1]
+    columns = axes[reducer.active_axes[-1]].extent
+    for stage in dag.stages:
+        shape = tuple(axes[a].extent for a in stage.active_axes)
+        if not (stage.active_axes == outer or
+                (stage.active_axes[:-1] == outer and shape[-1] in (1, columns)) or shape == (columns,)):
+            return ()
+    return tuple((a.name, 1 if a.name in outer else a.extent) for a in dag.axes)
+
+
 def serial_compute_groups(dag, strategy):
     """Only separately launched compute groups add in dependency order."""
-    if len(dag.stages) < 2 or any(s.kind in (
-            StageKind.COLLECTIVE_COMM, StageKind.P2P_RDMA, StageKind.DMA_COPY) for s in dag.stages):
+    if len(dag.stages) < 2:
+        return ()
+    if (any(s.kind in _TRANSPORT for s in dag.stages)
+            and (strategy.comm_order_policy != CommOrderPolicy.SERIAL or strategy.comm_pipeline_chunks != 1)):
         return ()
     return launch_partition(dag, strategy)
 
@@ -174,6 +204,7 @@ def search_materialized_launches(spec, dag, full_points, profile, max_candidates
         topologies[key].append(point)
     memo = {}
     combined = []
+    row_pipeline = has_row_grid_pipeline(spec, dag)
     for shared_points in topologies.values():
         point = shared_points[0]
         groups = launch_partition(dag, point)
@@ -214,17 +245,29 @@ def search_materialized_launches(spec, dag, full_points, profile, max_candidates
                     matrix_programs=(profile.compute.matrix_load_issue or {}).get("arithmetic_programs"),
                 )
                 winner = None
-                generated = (project_strategy(p, local_dag) for p in candidates)
+                generated = [project_strategy(p, local_dag) for p in candidates]
+                if (point.comm_order_policy == CommOrderPolicy.SERIAL and point.comm_pipeline_chunks == 1
+                        and any(s.kind in _TRANSPORT for s in dag.stages)):
+                    row = full_row_tiles(local_dag)
+                    if row:
+                        generated.extend(dict.fromkeys(replace(p, tile_sizes=row, stage_tile_sizes=())
+                                                       for p in generated if p.split_k == 1))
                 for local in dict.fromkeys([*generated, *inherited]):
                     if local.alloc_storage_override != point.alloc_storage_override:
+                        continue
+                    # Local retiling must still implement the requested one-launch
+                    # group. A cross-grid variant belongs to a materialized topology.
+                    if row_pipeline and materialize_row_grid_changes(local_dag, local) != local:
                         continue
                     ok, _, _, occ = check_constraints_and_occupancy(local_spec, local_dag, local, profile)
                     if not ok:
                         continue
-                    latency, _, _ = evaluate_strategy_cost(local_spec, local_dag, local, occ, profile,
-                                                           independent_hardware_launches=independent)
-                    if winner is None or latency < winner[0]:
-                        winner = (latency, local)
+                    latency, _, stages = evaluate_strategy_cost(local_spec, local_dag, local, occ, profile,
+                                                               independent_hardware_launches=independent)
+                    # Match the physical-work tie break used by the full graph search.
+                    rank = (latency, round(sum(s.mem_net_us + s.comp_net_us for s in stages), 3))
+                    if winner is None or rank < winner[0]:
+                        winner = (rank, local)
                 memo[cache_key] = winner
             winner = memo[cache_key]
             if winner is None:

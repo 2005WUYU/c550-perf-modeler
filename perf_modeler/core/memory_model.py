@@ -8,7 +8,7 @@
 """
 
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Dict, Optional
 from ..schemas.kernel_schema import (
@@ -27,6 +27,8 @@ from ..schemas.types import (
     WaitPolicy,
 )
 from .row_gather import has_retained_memory_window
+from .matrix_issue import _load_rate
+from .matrix_producer_cadence import residency_cohorts
 from .physical_layout import panel_read_stride
 from .stage_graph import is_stage_standalone_kernel, resolve_stage_axes
 from .memory_traffic import (
@@ -36,6 +38,7 @@ from .memory_traffic import (
     compute_stage_traffic,
     count_swizzled_unique_2d,
     indexed_slice_geometry,
+    tensor_row_stride_align_bytes,
 )
 
 
@@ -55,6 +58,7 @@ class MemoryDurationResult:
     has_smem_conflict_risk: bool
     hw_smem_cu_gbs: float
     v_half_smem_cu_bytes: float
+    hbm_read_bw_by_cohort_gbs: Dict[int, float] = field(default_factory=dict)
 
 
 def lookup_stride_retention(
@@ -117,6 +121,85 @@ def lookup_hbm_active_wave_bw_gbs(profile: HardwareProfile, active_waves: float)
     return None
 
 
+@dataclass
+class _CoalescedStreams:
+    window_bytes: float
+    working_lanes: int
+    hbm_reads: float
+    l2_reads: float
+    load_requests: float
+    rate_curve: dict
+    coalesced_stores: bool
+
+
+def _coalesced_stream_window(stage, strategy, axes, tensors, r_width, w_width, traffic, profile):
+    """Full-line row loads, separately from projected indices and parameters."""
+    q = profile.quota
+    curves = (profile.compute.matrix_load_issue or {}).get("requests_per_us", {}).get("ldg", {})
+    # Explicit lane mappings have their own packed/scalar request counts,
+    # directional bandwidths and packet tails in pointwise_memory_issue.
+    if strategy.linear_vector_elements or strategy.row_vector_elements or strategy.axis_vector_elements:
+        return None
+    if (stage.kind not in (StageKind.SIMT_LOOP, StageKind.REDUCTION_LOOP, StageKind.GATHER_SCATTER)
+            or strategy.movement_engine != MovementEngine.LSU_SCALAR_VEC or str(r_width) not in curves
+            or not traffic.operand_read_bytes or not stage.active_axes or traffic.smem_rw_bytes):
+        return None
+
+    writes = [a for a in stage.accesses if "write" in a.access_mode and a.indexed_axes]
+    inner = writes[0].indexed_axes[-1] if writes else stage.active_axes[-1]
+    tiles = strategy.tile_dict()
+    reads = {}
+    coalesced_stores = 0
+    working_lanes = 0
+    for access in stage.accesses:
+        tensor = tensors.get(access.tensor_name)
+        if (tensor is None or not tensor.shape or access.indexed_axes[-1:] != (inner,)
+                or access.grouped_axes or access.halo_pad_per_tile):
+            continue
+        stride = tensor.physical_strides[-1] if tensor.physical_strides else tensor.stride_elements
+        elem = tensor.dtype.bytes_exact
+        if (stride != 1 or (not tensor.physical_strides and tensor.layout.value != "row_major")
+                or access.elements_per_point != 1 or access.bytes_per_point not in (None, elem)):
+            continue
+        width = r_width if access.access_mode == "read" else w_width
+        tile = min(tensor.shape[-1], tiles.get(inner, tensor.shape[-1]))
+        span = tile * elem
+        wave_bytes = q.wave_size * width
+        if (not span or span % q.cache_line_bytes or tensor.shape[-1] * elem % q.cache_line_bytes
+                or wave_bytes % q.cache_line_bytes or tensor_row_stride_align_bytes(tensor, elem) % q.cache_line_bytes):
+            continue
+        if access.access_mode == "write" and not access.is_indirect_gather:
+            coalesced_stores += 1
+        if access.access_mode != "read" or set(access.indexed_axes) != set(stage.active_axes):
+            continue
+        if access.is_indirect_gather and not traffic.gather_wave_requests:
+            continue
+
+        # An independent wave request can end midway through a row tile.
+        # Account for the remaining live lanes in the final stripe.
+        periods, tail = divmod(tensor.shape[-1], tile)
+        waves = periods * math.ceil(span / wave_bytes) + math.ceil(tail * elem / wave_bytes)
+        reads[access.tensor_name] = tensor.shape[-1] * elem / waves
+        tile_elements = math.prod(min(axes[a].extent, tiles.get(a, axes[a].extent)) for a in access.indexed_axes)
+        working_lanes = max(working_lanes, math.ceil(tile_elements * elem / width))
+
+    # Wide independent LDGs have a larger window than the single-stream probe.
+    # The ordinary single-input copy keeps its measured 1R1W bandwidth.
+    single_copy_stream = (len(traffic.operand_read_bytes) == 1
+                          and any(set(a.indexed_axes) == set(stage.active_axes) for a in writes))
+    if not reads or (len(reads) == 1 and (r_width > 4 or single_copy_stream)):
+        return None
+    hbm = l2 = requests = 0.0
+    for name, payload in reads.items():
+        operand_hbm, operand_l2 = traffic.operand_read_bytes[name]
+        hbm += operand_hbm
+        l2 += operand_l2
+        requests += (operand_hbm + operand_l2) / payload
+    return _CoalescedStreams(sum(reads.values()), min(working_lanes, strategy.block_threads),
+                             hbm, l2, requests, curves[str(r_width)],
+                             bool(writes) and coalesced_stores == len(writes) and traffic.materialized_write_stride == 1)
+
+
 def _buffered_panel_bytes_per_wave(
     *,
     total_staged_bytes: float,
@@ -144,6 +227,8 @@ def evaluate_memory_subsystem_duration(
     profile: HardwareProfile,
     traffic: StageTrafficStats,
     clk_ghz: float,
+    packet_issue=None,
+    independent_packets=0,
     force_unfused_stages: bool = False,
 ) -> MemoryDurationResult:
     """代入 Little's Law 全片在途字节与单 CU L2 切片饱和度，计算阶段净访存耗时 T_mem_net。"""
@@ -175,6 +260,8 @@ def evaluate_memory_subsystem_duration(
     else:
         asym_bw = mem_p.hbm_peak_bw_1r1w_vec4_gbs
 
+    if packet_issue and not hbm_write_b:
+        asym_bw = mem_p.hbm_peak_bw_read_only_vec4_gbs
     ideal_mem_us = (total_hbm_b / (max(asym_bw, mem_p.hbm_peak_bw_1r1w_vec4_gbs) * 1e9)) * 1e6
 
     n_conc_blocks = min(occ.grid_blocks, q.cu_count * occ.blocks_per_cu_residency)
@@ -259,20 +346,31 @@ def evaluate_memory_subsystem_duration(
 
     is_standalone_prim = is_stage_standalone_kernel(dag, stage, strategy, force_unfused_stages)
 
-    if strategy.pipeline_stages >= 2 and strategy.wait_policy == WaitPolicy.DEFERRED:
+    load_stages = strategy.pipeline_stages
+    if load_stages > 1 and stage.kind == StageKind.REDUCTION_LOOP and not traffic.smem_stage_load_bytes:
+        # A reduction that consumes its entire partition in one tile cannot
+        # prefetch another input tile. Shared reduction scratch is not a load slot.
+        _, reduced = resolve_stage_axes(dag, stage, strategy, force_unfused_stages)
+        panels = math.prod(math.ceil(ax.extent / tiles_d.get(ax.name, ax.extent)) for ax in reduced)
+        load_stages = min(load_stages, math.ceil(panels / strategy.split_k))
+    buffered_matrix_copy = (stage.kind == StageKind.MMA_LOOP and strategy.movement_engine == MovementEngine.BSM_DIRECT
+                            and stage.op_counts.tile_rescaling_unit is None and traffic.smem_stage_load_bytes > 0
+                            and strategy.pipeline_stages >= 2 and strategy.wait_policy == WaitPolicy.DEFERRED)
+    if load_stages >= 2 and strategy.wait_policy == WaitPolicy.DEFERRED:
         pipe_inflight_mult = 3.0 if strategy.movement_engine == MovementEngine.BSM_DIRECT else 2.0
-        if (
-            stage.kind == StageKind.MMA_LOOP
-            and strategy.movement_engine == MovementEngine.BSM_DIRECT
-            and stage.op_counts.tile_rescaling_unit is None
-            and traffic.smem_stage_load_bytes > 0
-        ):
+        if buffered_matrix_copy:
             # Deferred BSM loads can issue into successive buffers. A stage with
             # online rescaling has a carried dependency between panel consumers.
-            _, reduction_axes = resolve_stage_axes(dag, stage, strategy, force_unfused_stages)
+            parallel, reduction_axes = resolve_stage_axes(dag, stage, strategy, force_unfused_stages)
             panel_count = math.prod(
                 math.ceil(axis.extent / tiles_d.get(axis.name, axis.extent)) for axis in reduction_axes
             )
+            loading_waves = math.ceil(strategy.block_threads / q.wave_size)
+            if len(parallel) >= 2 and len(reduction_axes) == 1:
+                from .matrix_issue import panel_loading_waves
+                loading_waves = panel_loading_waves(spec, dag, stage, strategy, parallel, reduction_axes[0],
+                                                    q.wave_size, force_unfused_stages) or loading_waves
+            active_waves_chip = n_conc_blocks * loading_waves
             wave_window = _buffered_panel_bytes_per_wave(
                 total_staged_bytes=traffic.smem_stage_load_bytes,
                 grid_blocks=occ.grid_blocks,
@@ -280,7 +378,7 @@ def evaluate_memory_subsystem_duration(
                 split_k=strategy.split_k,
                 pipeline_stages=strategy.pipeline_stages,
                 shared_bytes_per_cta=occ.shared_mem_bytes_per_block,
-                waves_per_cta=math.ceil(strategy.block_threads / q.wave_size),
+                waves_per_cta=loading_waves,
             )
             if has_ind_read_gs:
                 # A dependent address load can delay the next panel. Retain the
@@ -380,7 +478,25 @@ def evaluate_memory_subsystem_duration(
     else:
         per_wave_inflight = mem_p.inflight_bytes_per_wave_base * vec_inflight_mult * pipe_inflight_mult
     multi_row_l2 = min(8.0, float(par_tile_elems)) if stage.kind == StageKind.REDUCTION_LOOP else 1.0
-    per_thr_inflight = max(16.0, float(eff_vec_bytes) * (2.0 if strategy.pipeline_stages >= 2 else 1.25)) * multi_row_l2
+    per_thr_inflight = max(16.0, float(eff_vec_bytes) * (2.0 if load_stages >= 2 else 1.25)) * multi_row_l2
+    # A framework launch executes its native primitive's lane schedule.
+    stream = None
+    if not dag.is_framework_baseline and not (force_unfused_stages and stage.primitive_ids):
+        stream = _coalesced_stream_window(stage, strategy, dag.axis_map(), tmap, r_vec_bytes, w_vec_bytes, traffic, profile)
+    if stream:
+        active_lanes_per_cta = min(active_lanes_per_cta, stream.working_lanes)
+        active_waves_chip = n_conc_blocks * math.ceil(active_lanes_per_cta / q.wave_size)
+        per_wave_inflight = max(per_wave_inflight, stream.window_bytes)
+        per_thr_inflight = max(per_thr_inflight, stream.window_bytes / q.wave_size)
+    if packet_issue:
+        active_lanes_per_cta = packet_issue.max_working_lanes_per_cta
+        loading_waves = math.ceil(active_lanes_per_cta / q.wave_size)
+        active_waves_chip = n_conc_blocks * loading_waves
+        # Capacity of the independent load/store instructions in one row of
+        # the CTA. Multiple K loads can overlap before the partial sum is used.
+        window = independent_packets * eff_vec_bytes
+        per_thr_inflight = window / active_lanes_per_cta
+        per_wave_inflight = window / loading_waves
     v_inflight = min(max(total_hbm_b, l2_only_b) * 0.75 + 1024.0, active_waves_chip * per_wave_inflight)
     v_half_eff = mem_p.littles_law_half_sat_bytes * tlb_lat_mult
     conc_factor = v_inflight / (v_inflight + v_half_eff)
@@ -412,7 +528,7 @@ def evaluate_memory_subsystem_duration(
         stage.kind == StageKind.REDUCTION_LOOP
         and eff_vec_bytes == 4
         and strategy.vector_width_bytes == 4
-        and traffic.read_min_align_bytes >= 4
+        and traffic.read_min_align_bytes >= q.cache_line_bytes
         and hbm_write_b <= 0.02 * max(1.0, total_hbm_b)
     ):
         r_align_ret = lookup_width_alignment_retention(mem_p.width_alignment_retention_lut, 4, 128)
@@ -567,30 +683,85 @@ def evaluate_memory_subsystem_duration(
             r_ret *= sub_bank_ret
             w_ret *= sub_bank_ret
 
+    l2_read_align_ret = r_align_ret
+    if stream:
+        # The copy LUT measures one dependent read/store stream. Only aligned
+        # row payloads use the independent-window and wave-issue model.
+        def mixed_retention(aligned, total, retention):
+            if total <= 0:
+                return retention
+            fraction = min(1.0, aligned / total)
+            return 1.0 / (fraction + (1 - fraction) / retention)
+
+        l2_read_align_ret = mixed_retention(stream.hbm_reads + stream.l2_reads,
+                                            hbm_read_b + l2_only_b, r_align_ret)
+        r_align_ret = mixed_retention(stream.hbm_reads, hbm_read_b, r_align_ret)
+        if stream.coalesced_stores:
+            w_align_ret = 1.0
     eff_hbm_read_bw = max(1.5, asym_bw * conc_factor * r_align_ret * r_ret)
     eff_hbm_write_bw = max(0.8, asym_bw * conc_factor * w_align_ret * w_ret)
 
     t_hbm_us = (
         (hbm_read_b / (eff_hbm_read_bw * 1e9)) + (hbm_write_b / (eff_hbm_write_bw * 1e9))
     ) * 1e6
+    if traffic.gather_sector_factor > read_sec_fac:
+        # Only the row payload issues fragmented wave requests. Combine the
+        # observed and geometric sector factors before applying the stride LUT.
+        base = lookup_stride_retention(mem_p.read_stride_retention_lut, read_sec_fac, max_read_stride)
+        fragmented = lookup_stride_retention(mem_p.read_stride_retention_lut, traffic.gather_sector_factor, max_read_stride)
+        t_hbm_us += traffic.gather_hbm_read_bytes / (1000 * eff_hbm_read_bw) * (base / fragmented - 1.0)
     eff_hbm_bw_reported = (total_hbm_b / (t_hbm_us * 1e-6) / 1e9) if t_hbm_us > 1e-9 else asym_bw * conc_factor
 
     eff_loading_waves = active_waves_chip
-    if stage.kind == StageKind.MMA_LOOP and traffic.smem_stage_load_bytes > 0:
-        _, red_axes = resolve_stage_axes(dag, stage, strategy, force_unfused_stages)
+    if stage.kind == StageKind.MMA_LOOP and traffic.smem_stage_load_bytes > 0 and not buffered_matrix_copy:
+        parallel, red_axes = resolve_stage_axes(dag, stage, strategy, force_unfused_stages)
         panel_count = math.prod(math.ceil(ax.extent / tiles_d.get(ax.name, ax.extent)) for ax in red_axes)
         bytes_per_cta = traffic.smem_stage_load_bytes / max(1, occ.grid_blocks)
         panel_bytes = bytes_per_cta * strategy.split_k / max(1, panel_count)
         vec_b = max(4, strategy.vector_width_bytes)
         load_waves_per_cta = max(1, math.ceil((panel_bytes / vec_b) / q.wave_size))
+        if (strategy.movement_engine == MovementEngine.BSM_DIRECT and len(parallel) >= 2 and len(red_axes) == 1
+                and stage.op_counts.tile_rescaling_unit is None):
+            from .matrix_issue import panel_loading_waves
+            packed = panel_loading_waves(spec, dag, stage, strategy, parallel, red_axes[0],
+                                         q.wave_size, force_unfused_stages)
+            if packed:
+                load_waves_per_cta = packed
         eff_loading_waves = n_conc_blocks * min(max(1, strategy.block_threads // q.wave_size), load_waves_per_cta)
-    saturated_bsm_chip = (
-        occ.active_cu_count == q.cu_count
-        and eff_loading_waves >= 832
-        and strategy.movement_engine == MovementEngine.BSM_DIRECT
-        and strategy.pipeline_stages >= 2
-    )
-    if t_hbm_us > 1e-9 and not saturated_bsm_chip:
+    # The cold uint4 stream probe does not have the independently outstanding
+    # destination slots of a deferred BSM pipeline. Its request window above,
+    # the hardware read bandwidth, and producer issue/ready cadence price BSM.
+    staged_online = (stage.kind == StageKind.MMA_LOOP and stage.op_counts.tile_rescaling_axis is not None
+                     and traffic.smem_stage_load_bytes > 0)
+    hbm_read_bw_by_cohort = {}
+    if staged_online and t_hbm_us > 0:
+        # Each cohort issues its own fraction of the grid's traffic. The tail
+        # has fewer independent requests in flight and can see a lower chip
+        # bandwidth, even though the local CTA still runs a complete panel train.
+        full_grid_us = t_hbm_us
+        t_hbm_us = 0.0
+        def cohort_bandwidth(ctas):
+            active_fraction = ctas / n_conc_blocks
+            inflight = active_fraction * v_inflight
+            rate_ratio = (inflight / (inflight + v_half_eff)) / conc_factor
+            grid_fraction = ctas / occ.grid_blocks
+            cohort_us = grid_fraction * full_grid_us / rate_ratio
+            read_bw = eff_hbm_read_bw * rate_ratio
+            cap_bw = lookup_hbm_active_wave_bw_gbs(profile, eff_loading_waves * active_fraction)
+            if cap_bw is not None:
+                cohort_us = max(cohort_us, grid_fraction * total_hbm_b / (1000 * cap_bw))
+                read_bw = min(read_bw, cap_bw)
+            return cohort_us, read_bw
+
+        if occ.max_blocks_on_busiest_cu > 1 and occ.blocks_per_cu_residency > 1:
+            # One runnable CTA provides the unloaded bandwidth bound for a
+            # dependent panel. No bytes are charged for this rate lookup.
+            _, hbm_read_bw_by_cohort[1] = cohort_bandwidth(1)
+        for ctas, repeats in residency_cohorts(occ.grid_blocks, q.cu_count, occ.blocks_per_cu_residency):
+            cohort_us, hbm_read_bw_by_cohort[ctas] = cohort_bandwidth(ctas)
+            t_hbm_us += repeats * cohort_us
+        eff_hbm_bw_reported = total_hbm_b / (1000 * t_hbm_us)
+    elif t_hbm_us > 1e-9 and not buffered_matrix_copy:
         cap_bw = lookup_hbm_active_wave_bw_gbs(profile, eff_loading_waves)
         if cap_bw is not None and eff_hbm_bw_reported > cap_bw:
             t_hbm_us *= eff_hbm_bw_reported / max(1.0, cap_bw)
@@ -602,7 +773,7 @@ def evaluate_memory_subsystem_duration(
     w_port_share = hbm_write_b / tot_l2_port_b
     l2_align_ret = 1.0 / max(
         0.05,
-        (r_port_share / max(0.05, r_align_ret)) + (w_port_share / max(0.05, w_align_ret)),
+        (r_port_share / max(0.05, l2_read_align_ret)) + (w_port_share / max(0.05, w_align_ret)),
     )
     cu_scale = occ.active_cu_count / float(q.cu_count)
     co_blks = max(1, min(occ.blocks_per_cu_residency, occ.max_blocks_on_busiest_cu))
@@ -623,6 +794,9 @@ def evaluate_memory_subsystem_duration(
     l2_conc_cu = v_in_cu / (v_in_cu + v_half_l2_cu)
     bytes_on_busiest_cu = ((total_hbm_b + l2_only_b) / max(1, occ.grid_blocks)) * occ.max_blocks_on_busiest_cu
     t_l2_xbar_us = (bytes_on_busiest_cu / (max(0.5, bw_l2_per_cu * l2_conc_cu * l2_align_ret) * 1e9)) * 1e6
+    if stream and not (traffic.gather_wave_requests or traffic.scalar_wave_requests):
+        rate, _ = _load_rate(stream.rate_curve, active_waves_chip / occ.active_cu_count)
+        t_l2_xbar_us = max(t_l2_xbar_us, stream.load_requests / (rate * cu_scale))
 
     has_conflict_risk = (
         stage.kind == StageKind.MMA_LOOP
@@ -635,7 +809,7 @@ def evaluate_memory_subsystem_duration(
 
     eff_l2_chip_bw = max(40.0, mem_p.l2_hot_read_bw_gbs * vec_l2_scale * cu_scale * l2_conc_cu * l2_align_ret)
     t_l2_marginal_us = (l2_only_b / (eff_l2_chip_bw * 1e9)) * 1e6 * 0.14
-    mem_imbalance_mult = 1.0 + 0.30 * (occ.cu_imbalance_factor - 1.0)
+    mem_imbalance_mult = 1.0 if staged_online else 1.0 + 0.30 * (occ.cu_imbalance_factor - 1.0)
     t_mem_net_us = max(t_hbm_us * mem_imbalance_mult + t_l2_marginal_us, t_l2_xbar_us)
 
     return MemoryDurationResult(
@@ -652,6 +826,7 @@ def evaluate_memory_subsystem_duration(
         has_smem_conflict_risk=has_conflict_risk,
         hw_smem_cu_gbs=hw_smem_cu_gbs,
         v_half_smem_cu_bytes=v_half_smem_cu,
+        hbm_read_bw_by_cohort_gbs=hbm_read_bw_by_cohort,
     )
 
 

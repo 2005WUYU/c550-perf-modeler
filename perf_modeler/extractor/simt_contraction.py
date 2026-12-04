@@ -6,7 +6,8 @@ from ..schemas.types import AxisRole, MovementEngine, ReductionPolicy, StageKind
 
 def build_simt_contraction_candidate(ops, outputs, contracts, eager_dag):
     """Build a single-stage register-SIMT contraction DAG when geometry and layout permit coalesced K vectors."""
-    if eager_dag is None or len(ops) != 1 or ops[0].op_type != "matmul" or len(outputs) != 1:
+    if (eager_dag is None or len(ops) != 1 or ops[0].op_type != "matmul"
+            or len(ops[0].inputs) != 2 or len(outputs) != 1):
         return None, None
 
     op = ops[0]

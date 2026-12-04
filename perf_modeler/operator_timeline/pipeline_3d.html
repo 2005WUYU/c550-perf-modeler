@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>三维度算子流水线对比 (TorchProfiler 视图) · MetaX C550</title>
+  <link rel="stylesheet" href="/pipeline-3d/pipeline_3d.css">
+  <script defer src="/pipeline-3d/pipeline_3d.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-title">
+      <span>MetaX C550 算子三维度白盒预测与真机 Kineto 流水线对比台</span>
+      <span id="meta-badge" class="badge badge-dim1">加载中...</span>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-link" href="/">建模寻优主工作台</a>
+      <a class="nav-link active" href="/pipeline-3d">三维度流水线 Profiler 对比</a>
+      <a class="nav-link" href="/operator-timeline">历史迭代时间线</a>
+      <a class="nav-link" href="/evaluate-op">PyTorch 算子实时预测</a>
+      <a class="nav-link" href="/vllm-audit">vLLM 全量算子核验总账</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="toolbar-panel">
+      <div class="toolbar-group">
+        <label>评测批次
+          <select id="suite-select"></select>
+        </label>
+        <label>当前算子
+          <select id="case-select"></select>
+        </label>
+        <label>搜索过滤
+          <input id="case-filter" type="search" placeholder="按算子名 / 形状 / 瓶颈筛选...">
+        </label>
+      </div>
+      <div class="toolbar-group">
+        <button type="button" id="scale-focus-btn" class="btn btn-outline active" title="按预测器、最优框架与手写策略核设定时间轴跨度，超长 Eager 自动折叠">显微对齐刻度 (聚焦最优核)</button>
+        <button type="button" id="scale-global-btn" class="btn btn-outline" title="包含完整未融合 PyTorch Eager 多核链路的全局微秒刻度">全局绝对刻度 (含完整 Eager)</button>
+        <label>水平缩放
+          <select id="zoom-select">
+            <option value="1">1×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+            <option value="8">8×</option>
+          </select>
+        </label>
+        <button type="button" id="live-repredict-btn" class="btn" title="用本机最新 perf_modeler 物理引擎现场重算当前算子的维度1预测并刷新流水线">用当前模型实时重算维度①</button>
+      </div>
+    </section>
+
+    <section id="kpi-strip" class="kpi-strip"></section>
+
+    <details class="panel" open>
+      <summary class="panel-header" style="cursor:pointer;">
+        <span>本批次算子三维度横向总表（点击任意行切换下方流水线图）</span>
+        <span id="suite-subtitle" style="font-weight:500;color:var(--muted);font-size:12px;"></span>
+      </summary>
+      <div class="panel-body" style="padding:0;max-height:290px;overflow:auto;">
+        <table class="summary-table">
+          <thead>
+            <tr>
+              <th>算子 ID</th>
+              <th>算子类型</th>
+              <th>形状与精度</th>
+              <th class="num">① 预测最优 T_hat</th>
+              <th>① 预测策略 (Grid / Blk / Vec)</th>
+              <th class="num">② PyTorch Eager</th>
+              <th class="num">② 原生最优 API</th>
+              <th class="num">② torch.compile</th>
+              <th class="num">③ 按策略手写核</th>
+              <th class="num">预测 vs 手写 APE</th>
+              <th>精度核验</th>
+              <th>三维度结论</th>
+            </tr>
+          </thead>
+          <tbody id="summary-tbody"></tbody>
+        </table>
+      </div>
+    </details>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <span id="active-case-title">算子流水线对比</span>
+          <span id="active-case-shape" class="badge badge-dim2" style="margin-left:6px;"></span>
+        </div>
+        <div id="active-case-badges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+      </div>
+      <div class="profiler-Controls">
+        <div class="legend-row">
+          <span><i class="legend-dot" style="background:var(--dim1-bar)"></i>① 预测阶段包络</span>
+          <span><i class="legend-dot" style="background:var(--dim1-mem)"></i>① 预测访存 (LSU/HBM)</span>
+          <span><i class="legend-dot" style="background:var(--dim1-comp)"></i>① 预测计算 (VALU/SFU/MFMA)</span>
+          <span><i class="legend-dot" style="background:var(--dim1-sync)"></i>① 同步/尾波开销</span>
+          <span><i class="legend-dot" style="background:var(--dim2-cast)"></i>② 转型/搬运核</span>
+          <span><i class="legend-dot" style="background:var(--dim2-native)"></i>② 原生计算/归约/mcBLAS</span>
+          <span><i class="legend-dot" style="background:var(--dim2-triton)"></i>② Inductor Triton 融合核</span>
+          <span><i class="legend-dot" style="background:var(--dim3-bar)"></i>③ 按策略手写 MACA/Triton 核</span>
+        </div>
+        <div id="scale-caption" style="font-family:var(--mono);font-size:11.5px;color:var(--muted);"></div>
+      </div>
+
+      <div id="profiler-viewport" class="profiler-viewport">
+        <div id="profiler-stage" class="profiler-stage"></div>
+      </div>
+
+      <div class="inspector-bar">
+        <div>
+          <div style="font-weight:700;font-size:12px;margin-bottom:3px;" id="insp-title">点击或悬停流水线色块查看底层 Kernel / Stage 详情</div>
+          <div style="font-family:var(--mono);font-size:11px;color:var(--muted);word-break:break-all;" id="insp-subtitle">支持查看 Kineto 采集的 Grid、Block、每线程寄存器、Shared Memory、Occupancy 与预测器逐硬件单元工作量。</div>
+        </div>
+        <div id="insp-kv" class="kv-chips"></div>
+      </div>
+    </section>
+
+    <section class="three-dim-grid">
+      <div class="dim-card">
+        <div class="dim-card-hd dim1">
+          <span>① 维度一：白盒预测器策略耗时与五维策略展开</span>
+          <span id="dim1-time-badge" class="badge badge-dim1"></span>
+        </div>
+        <div class="dim-card-bd" id="dim1-detail"></div>
+      </div>
+
+      <div class="dim-card">
+        <div class="dim-card-hd dim2">
+          <span>② 维度二：已有 PyTorch / 原生 API / Inductor 耗时与 Profiling</span>
+          <span id="dim2-time-badge" class="badge badge-dim2"></span>
+        </div>
+        <div class="dim-card-bd" id="dim2-detail"></div>
+      </div>
+
+      <div class="dim-card">
+        <div class="dim-card-hd dim3">
+          <span>③ 维度三：按预测策略手写算子真机实测与机制核对</span>
+          <span id="dim3-time-badge" class="badge badge-dim3"></span>
+        </div>
+        <div class="dim-card-bd" id="dim3-detail"></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

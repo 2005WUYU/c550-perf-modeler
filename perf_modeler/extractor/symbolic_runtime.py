@@ -251,25 +251,44 @@ class _TraceContext:
         self,
         norm_kind: str,
         x: TracerTensor,
+        normalized_shape,
         weight: Optional[TracerTensor],
         bias: Optional[TracerTensor] = None,
     ) -> TracerTensor:
+        suffix = (normalized_shape,) if isinstance(normalized_shape, int) else tuple(normalized_shape)
+        if not suffix or x.shape[-len(suffix):] != suffix:
+            raise ValueError("normalized_shape must match the trailing input dimensions")
+        if any(t.shape != suffix for t in (weight, bias) if t is not None):
+            raise ValueError("normalization weight and bias must match normalized_shape")
         oid = len(self.ops)
         out = self._new_tensor("tmp_norm", x.shape, x.dtype, oid)
         ins = [x] + ([weight] if weight is not None else []) + ([bias] if bias is not None else [])
-        self.ops.append(_TracedOp(oid, norm_kind, ins, [out], {"dim": max(0, x.ndim - 1)}))
+        self.ops.append(_TracedOp(oid, norm_kind, ins, [out], {
+            "dims": tuple(range(x.ndim - len(suffix), x.ndim)),
+            "affine_weight": weight is not None, "affine_bias": bias is not None,
+        }))
         return out
 
     def record_cat(self, tensors: Sequence[TracerTensor], dim: int = 0) -> TracerTensor:
         if not tensors:
             raise ValueError("cat requires non-empty tensor list")
-        t0 = tensors[0]
-        d = dim % max(1, t0.ndim)
+        # PyTorch accepts a one-dimensional empty placeholder among tensors of any rank.
+        pieces = [t for t in tensors if t.shape != (0,)] or list(tensors)
+        t0 = pieces[0]
+        if not t0.ndim:
+            raise ValueError("cat cannot concatenate scalar tensors")
+        d = _dimension_index(dim, t0.ndim)
+        if any(t.shape[:d] + t.shape[d+1:] != t0.shape[:d] + t0.shape[d+1:] for t in pieces):
+            raise ValueError("cat input extents must agree outside the concatenation dimension")
         out_shape = list(t0.shape)
-        out_shape[d] = sum(t.shape[d] for t in tensors)
+        extents = [t.shape[d] for t in pieces]
+        out_shape[d] = sum(extents)
         oid = len(self.ops)
-        out = self._new_tensor("tmp_cat", tuple(out_shape), t0.dtype, oid)
-        self.ops.append(_TracedOp(oid, "cat", list(tensors), [out], {"dim": d}))
+        out = self._new_tensor("tmp_cat", tuple(out_shape), _result_dtype(*tensors), oid)
+        self.ops.append(_TracedOp(oid, "cat", pieces, [out], {
+            "dim": d, "input_extents": extents,
+            "input_offset_bytes": [t.offset_bytes for t in pieces],
+        }))
         return out
 
     def record_gather(self, kind: str, table: TracerTensor, index: TracerTensor, dim: int = 0) -> TracerTensor:
@@ -382,6 +401,7 @@ def _record_sdpa(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=Fal
         "scale": 1 / math.sqrt(width) if scale is None and width else (1.0 if scale is None else float(scale)),
         "mask_kind": mask_kind, "mask_tensor": attn_mask.root_name if attn_mask is not None else None,
         "enable_gqa": bool(enable_gqa), "kv_head_group_sizes": groups,
+        **({"kv_view_offsets_bytes": [key.offset_bytes, value.offset_bytes]} if key.offset_bytes or value.offset_bytes else {}),
         "query_length": q_len, "kv_length": kv_len, "qk_width": width, "value_width": v_width,
         "valid_score_pairs_per_head": pairs if attn_mask is None else None,
         "all_masked_row": "zero", "accumulator_dtype": "fp64" if query.dtype == DType.FP64 else "fp32",
@@ -565,12 +585,14 @@ def _dispatch_symbolic_torch_op(fn_name: str, *args: Any, **kwargs: Any) -> Any:
     if fn_name == "rms_norm":
         x = args[0]
         w = args[2] if len(args) > 2 else kwargs.get("weight")
-        return x._ctx.record_norm("rms_norm", x, w)
+        shape = args[1] if len(args) > 1 else kwargs["normalized_shape"]
+        return x._ctx.record_norm("rms_norm", x, shape, w)
     if fn_name == "layer_norm":
         x = args[0]
         w = args[2] if len(args) > 2 else kwargs.get("weight")
         b = args[3] if len(args) > 3 else kwargs.get("bias")
-        return x._ctx.record_norm("layer_norm", x, w, b)
+        shape = args[1] if len(args) > 1 else kwargs["normalized_shape"]
+        return x._ctx.record_norm("layer_norm", x, shape, w, b)
     if fn_name == "cumsum":
         def cumsum(input, dim, *, dtype=None, out=None):
             if out is not None:
@@ -596,16 +618,17 @@ def _dispatch_symbolic_torch_op(fn_name: str, *args: Any, **kwargs: Any) -> Any:
             return input.topk(k, dim, largest, sorted)
         return topk(*args, **kwargs)
     if fn_name in ("cat", "concat"):
-        dim = args[1] if len(args) > 1 else kwargs.get("dim", 0)
-        return args[0][0]._ctx.record_cat(args[0], dim=dim)
+        def concatenate(tensors, dim=0):
+            return _ACTIVE_CTX.get().record_cat(tensors, dim=dim)
+        return concatenate(*args, **kwargs)
     if fn_name == "split":
         sec = args[1] if len(args) > 1 else kwargs.get("split_size_or_sections")
         dim = args[2] if len(args) > 2 else kwargs.get("dim", 0)
         return args[0].split(sec, dim=dim)
     if fn_name == "chunk":
-        chunks = args[1] if len(args) > 1 else kwargs.get("chunks", 1)
-        dim = args[2] if len(args) > 2 else kwargs.get("dim", 0)
-        return args[0].chunk(chunks, dim=dim)
+        def chunk(input, chunks, dim=0):
+            return input.chunk(chunks, dim)
+        return chunk(*args, **kwargs)
     if fn_name == "unsqueeze":
         dim = args[1] if len(args) > 1 else kwargs.get("dim", 0)
         return args[0].unsqueeze(dim)
@@ -625,9 +648,9 @@ def _dispatch_symbolic_torch_op(fn_name: str, *args: Any, **kwargs: Any) -> Any:
         e_d = int(args[2]) if len(args) > 2 else int(kwargs.get("end_dim", -1))
         return args[0].flatten(start_dim=s_d, end_dim=e_d)
     if fn_name == "repeat_interleave":
-        rep = int(args[1]) if len(args) > 1 else int(kwargs.get("repeats", 1))
-        dim = int(args[2]) if len(args) > 2 else int(kwargs.get("dim", 0))
-        return args[0].repeat_interleave(rep, dim=dim)
+        def repeat_interleave(input, repeats, dim=None, *, output_size=None):
+            return input.repeat_interleave(repeats, dim, output_size=output_size)
+        return repeat_interleave(*args, **kwargs)
     if fn_name == "abs":
         return args[0].abs()
     if fn_name == "clamp":

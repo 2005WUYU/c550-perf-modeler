@@ -100,7 +100,13 @@ def independently_priced_groups(meta, evaluate, precision, profile):
             cache[signature] = r["device_body_us"], r["optimal_us"]
         body, stream = cache[signature]
         groups.append(dict(key, action="matmul", matrix_body_us=body, matrix_stream_us=stream))
+    # A group with no strategy satisfying the precision contract has no timing.
+    # Its subtotal is unknown, while the other group estimates remain available.
+    def subtotal(field):
+        values = [g.get(field, 0.0) for g in groups]
+        return None if None in values else round(sum(values), 3)
+
     return {"scope":"独立矩阵乘的设备工作小计。组偏移发现、描述符调度和零填充单列。", "groups":groups,
-            "matrix_body_subtotal_us":round(sum(g["matrix_body_us"] for g in groups),3),
-            "matrix_stream_subtotal_us":round(sum(g.get("matrix_stream_us",0) for g in groups),3),
+            "matrix_body_subtotal_us":subtotal("matrix_body_us"),
+            "matrix_stream_subtotal_us":subtotal("matrix_stream_us"),
             "zero_fill_bytes":sum(g.get("zero_output_bytes",0) for g in groups)}

@@ -243,6 +243,210 @@ def _read_json_if_exists(rel_path: str) -> Optional[Dict[str, Any]]:
         return json.load(fp)
 
 
+def _extract_modeled_launch_geometry(sel: Dict[str, Any]) -> List[Dict[str, Any]]:
+    stages = sel.get("stages") or []
+    stage_by_id = {s.get("stage_id"): s for s in stages}
+    st = sel.get("strategy") or {}
+    occ = sel.get("occupancy") or {}
+    for s in stages:
+        issue = ((s.get("matrix_loop") or {}).get("attention_issue")) or {}
+        split = issue.get("split_kv")
+        if split and "partial" in split and "combine" in split:
+            return [
+                {
+                    "kind": name,
+                    "stages": [s.get("stage_id")],
+                    "grid_blocks": split[name].get("grid_blocks"),
+                    "block_threads": split[name].get("block_threads"),
+                    "predicted_us": split[name].get("body_us"),
+                    "source": f"matrix_loop.attention_issue.split_kv.{name}",
+                }
+                for name in ("partial", "combine")
+            ]
+        w_svc = s.get("wave_reduction") or {}
+        if "effective_grid_blocks" in w_svc:
+            return [
+                {
+                    "kind": w_svc.get("primitive", "wave_reduction"),
+                    "stages": [s.get("stage_id")],
+                    "grid_blocks": w_svc["effective_grid_blocks"],
+                    "block_threads": st.get("block_threads"),
+                    "predicted_us": w_svc.get("body_us"),
+                    "source": "wave_reduction.effective_grid_blocks",
+                }
+            ]
+    if sel.get("launches"):
+        launches = []
+        for alloc in sel["launches"]:
+            names = list(alloc.get("stages") or [])
+            if names and all((stage_by_id.get(n) or {}).get("comm_protocol") for n in names):
+                launches.append({
+                    "kind": "collective",
+                    "stages": names,
+                    "grid_blocks": None,
+                    "block_threads": None,
+                    "predicted_us": sum(float((stage_by_id.get(n) or {}).get("comm_net_us") or 0.0) for n in names),
+                    "source": "library dispatch",
+                })
+            else:
+                launches.append({
+                    "kind": "compute",
+                    "stages": names,
+                    "grid_blocks": (alloc.get("occupancy") or {}).get("grid_blocks"),
+                    "block_threads": (alloc.get("strategy") or {}).get("block_threads"),
+                    "source": "selected.launches",
+                })
+        return launches
+    return [
+        {
+            "kind": "compute",
+            "stages": list(stage_by_id.keys()),
+            "grid_blocks": occ.get("grid_blocks"),
+            "block_threads": st.get("block_threads"),
+            "source": "selected.occupancy",
+        }
+    ]
+
+
+def _format_dim1_from_evaluate_source(rep: Dict[str, Any]) -> Dict[str, Any]:
+    sel = rep.get("selected") or {}
+    st = sel.get("strategy") or {}
+    occ = sel.get("occupancy") or {}
+    stages_summary = []
+    for s in sel.get("stages") or []:
+        stages_summary.append({
+            "stage_id": s.get("stage_id"),
+            "stage_name": s.get("stage_name"),
+            "grid_blocks": s.get("grid_blocks"),
+            "hbm_bytes": s.get("hbm_bytes"),
+            "l2_bytes": s.get("l2_bytes"),
+            "effective_hbm_bw_gbs": s.get("effective_hbm_bw_gbs"),
+            "mem_net_us": s.get("mem_net_us"),
+            "comp_net_us": s.get("comp_net_us"),
+            "comm_net_us": s.get("comm_net_us"),
+            "launch_sync_us": s.get("launch_sync_us"),
+            "stage_total_us": s.get("stage_total_us"),
+            "dominant_compute_unit": s.get("dominant_compute_unit"),
+            "work_by_unit": s.get("work_by_unit"),
+        })
+    pred_us = float(rep.get("device_body_us") or rep.get("predicted_us") or 0.0)
+    ref_us = float(rep.get("reference_us") or 0.0)
+    return {
+        "predicted_us": round(pred_us, 3),
+        "reference_us": round(ref_us, 3),
+        "pred_speedup": round(ref_us / pred_us, 2) if pred_us > 0 else None,
+        "dag": sel.get("dag"),
+        "dag_name": sel.get("dag_name"),
+        "bottleneck": sel.get("bottleneck"),
+        "strategy": {
+            "block_threads": st.get("block_threads"),
+            "vector_width_bytes": st.get("vector_width_bytes"),
+            "tile_sizes": st.get("tile_sizes"),
+            "movement_engine": st.get("movement_engine"),
+            "cache_bypass": st.get("cache_bypass"),
+            "pipeline_stages": st.get("pipeline_stages"),
+            "prefetch_schedule": st.get("prefetch_schedule"),
+            "shared_layout": st.get("shared_layout"),
+            "mul_dtype": st.get("mul_dtype"),
+            "acc_dtype": st.get("acc_dtype"),
+            "reduction_policy": st.get("reduction_policy") or st.get("reduction_strategy"),
+            "split_k": st.get("split_k") or st.get("split_k_factor"),
+        },
+        "occupancy": {
+            "grid_blocks": occ.get("grid_blocks"),
+            "blocks_per_cu_residency": occ.get("blocks_per_cu_residency"),
+            "active_waves_per_cu": occ.get("active_waves_per_cu"),
+            "active_cu_count": occ.get("active_cu_count"),
+            "cu_imbalance_factor": occ.get("cu_imbalance_factor"),
+            "live_registers_per_thread": occ.get("live_registers_per_thread"),
+            "allocated_registers_per_thread": occ.get("allocated_registers_per_thread"),
+            "spill_bytes_per_thread": occ.get("spill_bytes_per_thread"),
+            "shared_mem_bytes_per_block": occ.get("shared_mem_bytes_per_block"),
+            "limiting_resource": occ.get("limiting_resource"),
+        },
+        "modeled_launch_geometry": _extract_modeled_launch_geometry(sel),
+        "total_hbm_bytes": sum(float(s.get("hbm_bytes") or 0.0) for s in stages_summary),
+        "stages": stages_summary,
+    }
+
+
+def _load_3d_pipeline_suites() -> List[Dict[str, Any]]:
+    """Discover all 3-dimension operator evaluation JSON files under build/."""
+    build_dir = WS_ROOT / "build"
+    candidates: List[tuple[str, str, Path]] = []
+
+    custom_dir = build_dir / "three_dim_rounds"
+    if custom_dir.is_dir():
+        for p in sorted(custom_dir.glob("*.json"), reverse=True):
+            candidates.append((p.stem, f"三维度迭代轮次 · {p.stem}", p))
+
+    for rdir in sorted(build_dir.glob("round*_3d"), reverse=True):
+        for p in sorted(rdir.glob("results*.json"), reverse=True):
+            candidates.append((rdir.name, f"三维度扩展评测 · {rdir.name}", p))
+
+    r0 = build_dir / "blind_demo" / "results_3d.json"
+    if r0.is_file():
+        candidates.append(("round0_blind_5ops", "Round 0 基线盲测 (5 未见算子)", r0))
+
+    # Optional enrichment map for contracts (code/inputs/outputs) from benchmark scripts
+    contract_lookup: Dict[str, Dict[str, Any]] = {}
+    for py_rel in (
+        "build/blind_demo/run_blind_3d.py",
+        "scripts/c550_strict_ks_round1.py",
+        "scripts/c550_strict_ks_round2.py",
+        "scripts/c550_3d_round1.py",
+        "scripts/c550_3d_round2.py",
+    ):
+        py_path = WS_ROOT / py_rel
+        if py_path.is_file():
+            try:
+                ns: Dict[str, Any] = {}
+                exec(compile(py_path.read_text(encoding="utf-8"), str(py_path), "exec"), ns)
+                for sp in ns.get("SPECS") or []:
+                    if isinstance(sp, dict) and sp.get("case_id"):
+                        contract_lookup[sp["case_id"]] = {
+                            "code": sp.get("code"),
+                            "inputs": sp.get("inputs"),
+                            "outputs": sp.get("outputs"),
+                        }
+            except Exception:
+                pass
+
+    suites: List[Dict[str, Any]] = []
+    seen_paths = set()
+    for sid, default_title, path in candidates:
+        resolved = path.resolve()
+        if resolved in seen_paths or not resolved.is_file():
+            continue
+        seen_paths.add(resolved)
+        try:
+            raw = json.loads(resolved.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        rows = raw.get("rows") or raw.get("cases") or []
+        if not rows or not isinstance(rows, list):
+            continue
+        enriched_rows = []
+        for row in rows:
+            cid = row.get("case_id", "")
+            merged = dict(row)
+            if cid in contract_lookup:
+                for k in ("code", "inputs", "outputs"):
+                    if not merged.get(k) and contract_lookup[cid].get(k):
+                        merged[k] = contract_lookup[cid][k]
+            enriched_rows.append(merged)
+        suites.append({
+            "id": raw.get("suite_id") or sid,
+            "title": raw.get("title") or default_title,
+            "captured_utc": raw.get("captured_utc"),
+            "device": raw.get("device") or "MetaX C550",
+            "torch_version": raw.get("torch_version"),
+            "source_file": str(resolved.relative_to(WS_ROOT)),
+            "rows": enriched_rows,
+        })
+    return suites
+
+
 def create_workbench_handler(default_profile_path: str, max_candidates_default: int = 240):
     resolved_default = str(Path(default_profile_path).resolve()) if os.path.exists(default_profile_path) else str(WS_ROOT / default_profile_path)
     profile_cache: Dict[str, HardwareProfile] = {}
@@ -382,6 +586,9 @@ def create_workbench_handler(default_profile_path: str, max_candidates_default: 
                 return
 
             timeline_assets = {
+                "/pipeline-3d": ("pipeline_3d.html", "text/html"),
+                "/pipeline-3d/pipeline_3d.js": ("pipeline_3d.js", "text/javascript"),
+                "/pipeline-3d/pipeline_3d.css": ("pipeline_3d.css", "text/css"),
                 "/operator-calls": ("calls.html", "text/html"),
                 "/operator-calls/calls.js": ("calls.js", "text/javascript"),
                 "/operator-calls/calls.css": ("calls.css", "text/css"),
@@ -392,6 +599,9 @@ def create_workbench_handler(default_profile_path: str, max_candidates_default: 
                 "/operator-timeline/style.css": ("style.css", "text/css"),
                 "/operator-timeline/timeline.js": ("timeline.js", "text/javascript"),
             }
+            if parsed.path == "/api/pipeline-3d":
+                self._send_json({"suites": _load_3d_pipeline_suites()})
+                return
             if parsed.path in timeline_assets:
                 name, media_type = timeline_assets[parsed.path]
                 body = (Path(__file__).parent / "operator_timeline" / name).read_bytes()
@@ -540,15 +750,48 @@ def create_workbench_handler(default_profile_path: str, max_candidates_default: 
                 )
                 return
 
+            if parsed.path == "/api/explicit_dag_rounds":
+                summary_data = _read_json_if_exists("build/explicit_dag_rounds/summary_all_three_rounds.json")
+                if summary_data is None:
+                    try:
+                        from scripts.build_explicit_dag_summary import build_summary
+                        summary_data = build_summary()
+                    except Exception as exc:
+                        self._send_json({"error": f"汇总文件加载失败: {exc}"}, status=500)
+                        return
+                self._send_json(summary_data)
+                return
+
+            if parsed.path == "/api/explicit_dag_spec":
+                target_op = qs.get("op_id", [""])[0].strip()
+                summary_data = _read_json_if_exists("build/explicit_dag_rounds/summary_all_three_rounds.json")
+                op_entry = next(
+                    (o for o in (summary_data or {}).get("operators", []) if o.get("op_id") == target_op),
+                    None,
+                )
+                if not op_entry or not op_entry.get("kernel_spec_file"):
+                    self._send_json({"error": f"找不到算子 {target_op} 的显式计算图契约"}, status=404)
+                    return
+                spec_json = _read_json_if_exists(op_entry["kernel_spec_file"])
+                if spec_json is None:
+                    self._send_json({"error": f"契约文件不存在: {op_entry['kernel_spec_file']}"}, status=404)
+                    return
+                self._send_json({"op_id": target_op, "kernel_spec": spec_json})
+                return
+
             if parsed.path == "/api/profile_detail":
                 prof = get_profile(qs.get("profile", ["default"])[0])
                 self._send_json(prof.to_dict())
                 return
 
+            wb_path = Path(__file__).resolve().parent / "operator_timeline" / "workbench.html"
+            html_text = wb_path.read_text(encoding="utf-8") if wb_path.is_file() else WORKBENCH_HTML
+            html_bytes = html_text.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_bytes)))
             self.end_headers()
-            self.wfile.write(WORKBENCH_HTML.encode("utf-8"))
+            self.wfile.write(html_bytes)
 
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -558,6 +801,41 @@ def create_workbench_handler(default_profile_path: str, max_candidates_default: 
                 body = json.loads(raw_body)
             except Exception as exc:
                 self._send_json({"error": f"JSON 解析失败: {exc}"}, status=400)
+                return
+
+            if parsed.path == "/api/pipeline-3d/repredict":
+                try:
+                    suite_id = body.get("suite_id")
+                    case_id = body.get("case_id")
+                    suites = _load_3d_pipeline_suites()
+                    target_row = None
+                    for s in suites:
+                        if suite_id and s.get("id") != suite_id:
+                            continue
+                        for r in s.get("rows") or []:
+                            if r.get("case_id") == case_id:
+                                target_row = r
+                                break
+                        if target_row:
+                            break
+                    src_code = target_row.get("code") or target_row.get("source")
+                    if not target_row or not src_code or not target_row.get("inputs"):
+                        self._send_json({"error": f"算子 {case_id} 缺少源码契约，无法在线重算"}, status=400)
+                        return
+                    op_prof_path = WS_ROOT / "profiles" / "c550_operator_profile.json"
+                    op_prof = HardwareProfile.load_json(str(op_prof_path)) if op_prof_path.is_file() else base_prof_init
+                    rep = evaluate_source(
+                        src_code,
+                        target_row["inputs"],
+                        outputs=target_row.get("outputs"),
+                        precision=target_row.get("precision"),
+                        deployment=target_row.get("deployment"),
+                        profile=op_prof,
+                        include_kernel_spec=False,
+                    )
+                    self._send_json({"dim1_predictor": _format_dim1_from_evaluate_source(rep)})
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=400)
                 return
 
             if parsed.path == "/api/evaluate-op":

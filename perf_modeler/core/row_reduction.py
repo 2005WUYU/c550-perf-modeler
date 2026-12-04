@@ -1,4 +1,4 @@
-"""Wave-owned contiguous reductions. A lane retains its own elements across row collectives."""
+"""Wave- and CTA-owned contiguous row reductions."""
 from collections import Counter
 from dataclasses import replace
 import math
@@ -99,6 +99,160 @@ def packed_reduction_reads(rows, columns, wave, vector):
     if tail:
         issue[4] += rows
     return {width: count for width, count in issue.items() if count}
+
+
+def shared_handoff_observation(profile, threads, grid):
+    """Paired CTA barriers and the incremental shared payload service at that geometry."""
+    from .prefix_scan import barrier_pair_us, interpolate_barrier_grid
+
+    samples = profile.transient_observations("cta_barrier_pairs", block_threads=threads)
+    payload = {s["conditions"]["grid_ctas"]: [s["activity_median_us"]["shared_handoff_increment"]]
+               for s in samples if "shared_handoff_increment" in s["activity_median_us"]}
+    return barrier_pair_us(profile, threads, grid), interpolate_barrier_grid(payload, grid, profile.quota.cu_count)
+
+
+def _stripe_output_slots(columns, tile, vector, wave):
+    """Count vector-component wave instructions intersecting each output stripe."""
+    slots = 0
+    for start in range(0, columns, tile):
+        stop = min(start + tile, columns)
+        for component in range(vector):
+            first_pack = (start - component + vector - 1) // vector
+            last_pack = (stop - 1 - component) // vector
+            if first_pack <= last_pack:
+                slots += last_pack // wave - first_pack // wave + 1
+    return slots
+
+
+def cta_row_reduction_service(profile, strategy, occ, *, primitive, rows, columns, input_element_bytes,
+                              rows_per_cta=1, affine_weight=False, affine_bias=False, sustained=False,
+                              output_column_tile=None):
+    """Price the register arithmetic and shared wave-partial exchange of a packed row.
+
+    Each wave folds its own consecutive lane packs, then performs an XOR tree. For a
+    multi-wave row, the consumers merge the published FP32 partials in registers.
+    The caller owns source/epilogue stages, global traffic and the launch envelope.
+    """
+    if not rows or not columns:
+        return None  # Empty reductions have no row payload to exchange.
+    if primitive not in {"softmax", "layer_norm", "rms_norm", "sum", "mean"} or strategy.acc_dtype != DType.FP32:
+        return None
+    quota, units = profile.quota, profile.compute.units
+    wave = quota.wave_size
+    block_waves = math.ceil(strategy.block_threads / wave)
+    row_groups = max(g for g in range(1, min(rows_per_cta, block_waves) + 1) if block_waves % g == 0)
+    allocated_waves = block_waves // row_groups
+    vector = max(1, int(strategy.vector_width_bytes // input_element_bytes))
+    threads = min(strategy.block_threads, allocated_waves * wave)
+    full, tail = divmod(columns, threads * vector)
+    # A masked final vector has only its live elements. Wave zero owns the
+    # longest lane carry; all waves' instructions consume chip issue capacity.
+    lane_depths, tree_depths = [], []
+    for offset in range(0, threads, wave):
+        remaining = max(0, tail - offset * vector)
+        lane_depth = full * vector + min(vector, remaining)
+        if lane_depth:
+            live_lanes = min(wave, threads - offset) if full else min(wave, math.ceil(remaining / vector))
+            lane_depths.append(lane_depth)
+            tree_depths.append((live_lanes - 1).bit_length())
+    participating = len(lane_depths)
+    softmax = primitive == "softmax"
+    norm = primitive in {"rms_norm", "layer_norm"}
+    broadcasts = softmax or norm
+    trees = 2 if primitive in {"softmax", "layer_norm"} else 1
+    consumers = participating if broadcasts else 1
+    shared_merge = participating > 1
+    # One issue count is one wave instruction, one chain count is one instruction
+    # on the longest live lane's dependence path. They use different calibrations.
+    issued, chain = Counter(), Counter()
+    def count(unit, wave_instructions, dependent_steps):
+        issued[unit] += wave_instructions
+        chain[unit] += dependent_steps
+
+    local_values, depth = sum(lane_depths), max(lane_depths)
+    stripes = math.ceil(columns / output_column_tile) if output_column_tile else 1
+    output_slots = (_stripe_output_slots(columns, output_column_tile, vector, wave)
+                    if stripes > 1 else local_values)
+    shuffle_levels, hops = sum(tree_depths), max(tree_depths)
+    count("shfl", trees * shuffle_levels, trees * hops)
+    count("valu_f32", trees * (shuffle_levels + consumers * (participating - 1)),
+          trees * (hops + (participating - 1).bit_length()))
+    # A simple max or sum can start at the first retained value. A sum of
+    # squares carries a multiply-add for every value, including the first.
+    plain_trees = trees - int(norm)
+    count("valu_f32", plain_trees * (local_values - participating), plain_trees * (depth - 1))
+    # Each output CTA computes complete statistics. Elementwise output
+    # instructions issue only in waves with lanes belonging to that stripe.
+    if norm:
+        count("vfma_f32", local_values, depth)  # sum of squares
+        if primitive == "layer_norm":
+            count("valu_f32", participating + local_values, 2)  # mean, then center every value for variance
+        count("vfma_f32", participating, 1)  # sumsq times 1/N plus epsilon
+        count("sfu_rsqrt", participating, 1)
+    elif softmax:
+        # exp(x-m) uses (x-m)*log2(e) then exp2. The exponentials on a lane
+        # have independent inputs. Only one feeds the head of the sum chain.
+        count("valu_f32", 2 * local_values, 2)  # subtract and base conversion before sum(exp)
+        count("sfu_exp2", local_values, 1)
+        count("sfu_rcp", participating, 1)
+    elif primitive == "mean":
+        count("valu_f32", 1, 1)  # one output, multiply by the known reciprocal extent
+
+    for unit in issued:
+        issued[unit] *= stripes
+    if broadcasts:
+        count("valu_f32", output_slots, 1)  # normalize the owned output elements
+    if norm and (affine_weight or affine_bias):
+        count("vfma_f32" if affine_weight and affine_bias else "valu_f32", output_slots, 1)
+
+    issued = {u: n for u, n in issued.items() if n}
+    if not issued.keys() <= units.keys():
+        return None
+    work = {u: rows * n * units[u].work_per_wave_inst for u, n in issued.items()}
+    fraction = occ.active_cu_count / quota.cu_count
+    rate = {u: units[u].peak_rate_tops_sustained if sustained else units[u].peak_rate_tops_burst for u in work}
+    issue_us = {u: n / (rate[u] * fraction * 1e6) for u, n in work.items()}
+    ticks = sum(n * units[u].true_latency_ticks for u, n in chain.items() if n)
+    clock = quota.active_clock_mhz_sustained if sustained else quota.active_clock_mhz_burst
+
+    # Publish to one shared word per wave. The CTA barrier orders the stores
+    # before warp-uniform reads. Each independent tree has its own scratch.
+    barriers = trees if shared_merge else 0
+    pair_us, payload_us = None, None
+    shared_write_bytes = shared_read_bytes = 0
+    if shared_merge:
+        pair_us, payload_us = shared_handoff_observation(profile, strategy.block_threads, occ.grid_blocks)
+        shared_write_bytes = rows * stripes * trees * participating * 4
+        # Broadcast bandwidth is calibrated in bytes requested by active lanes.
+        read_lanes = sum(min(wave, math.ceil(columns / vector) - i * wave)
+                         for i in range(participating)) if broadcasts else 1
+        shared_read_bytes = shared_write_bytes * read_lanes
+    shared_us = (shared_write_bytes / profile.memory.shared_bank_free_bw_gbs
+                 + shared_read_bytes / profile.memory.shared_broadcast_bw_gbs) / (1000 * fraction)
+    barrier_us = (pair_us or 0.0) / 2
+    sync_per_row = barriers * (barrier_us + (payload_us or 0.0))
+    row_batches = math.ceil(min(rows, rows_per_cta) / row_groups)
+    reuse_barriers = row_batches - 1 if shared_merge else 0
+    cohorts = occ.residency_waves_on_busiest_cu
+    dependent_us = ((ticks / clock + sync_per_row) * row_batches + barrier_us * reuse_barriers) * cohorts
+    compute_us = max(issue_us.values(), default=0.0)
+    return {
+        "primitive": primitive, "rows": rows, "columns": columns, "grid_blocks": occ.grid_blocks,
+        **({"column_stripes_per_row": stripes, "output_wave_slots_per_row": output_slots} if stripes > 1 else {}),
+        "rows_per_cta": rows_per_cta, "row_groups": row_groups, "row_batches_per_cta": row_batches,
+        "waves_per_row": participating, "vector_elements": vector, "max_active_values_per_lane": depth,
+        "reduction_trees": trees, "shuffle_levels_per_tree": hops, "shuffle_steps_per_row": trees * hops,
+        "cta_barriers_per_row": barriers, "shared_partial_bytes_per_cta": barriers * participating * row_groups * 4,
+        "reuse_barriers_per_cta": reuse_barriers, "cta_barriers_per_block": row_batches * barriers + reuse_barriers,
+        "shared_write_bytes": shared_write_bytes, "shared_lane_read_bytes": shared_read_bytes,
+        "barrier_pair_us": pair_us, "shared_handoff_increment_us": payload_us,
+        "rendezvous_us_per_row": sync_per_row, "shared_bandwidth_service_us": shared_us,
+        "wave_instructions_per_row": issued, "issued_work_by_unit": work, "issue_service_by_unit_us": issue_us,
+        "dependent_instructions_per_row": {u: n for u, n in chain.items() if n},
+        "dependent_ticks_per_row": ticks, "residency_cohorts": cohorts,
+        "compute_service_us": compute_us, "dependent_path_us": dependent_us,
+        "service_us": max(compute_us, shared_us, dependent_us),
+    }
 
 
 def wave_row_service(profile, strategy, occ, rows, columns, primitive, layout, base_alignment, map_program=None):

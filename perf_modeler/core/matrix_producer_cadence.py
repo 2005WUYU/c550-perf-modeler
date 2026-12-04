@@ -1,5 +1,69 @@
-"""Elapsed time of a grid of synchronizing direct-to-shared producers."""
+"""Service times for cooperative matrix-panel producers."""
 from math import ceil, prod
+from typing import NamedTuple
+
+
+class StagedOperand(NamedTuple):
+    grid_bytes: int
+    min_cta_bytes: int
+    max_cta_bytes: int
+    min_cta_waits: int
+    max_cta_waits: int
+
+
+def ldg_sts_producer_service(ledger, operands, payload, shared_read_bytes, traffic, profile, occ,
+                             panels_per_wait, memory_service_us):
+    """Price LDG to VGPR, scoreboard readiness and STS on the consuming CU.
+
+    An immediate copy waits for each vector batch issued by the same wave. A
+    prefetch can issue independent operand reads together before publishing the
+    panel. Other waves and resident CTAs can wait concurrently. Only the CTA
+    dependency chain repeats for successive residency cohorts.
+    """
+    grid = occ.grid_blocks
+    largest = max(payload / grid, sum(op.max_cta_bytes for op in operands))
+    smallest = sum(op.min_cta_bytes for op in operands)
+    if ledger["uniform_native_tiles"]:
+        smallest = largest
+    bytes_per_cu = max(payload / occ.active_cu_count, largest, smallest * occ.max_blocks_on_busiest_cu)
+    cu_count = profile.quota.cu_count
+    shared_bytes_per_us = 1000 * profile.memory.shared_bank_free_bw_gbs / cu_count
+    store_us = bytes_per_cu / shared_bytes_per_us
+    # Both probes transfer one global read and one global write. The staged
+    # copy adds one STS and one LDS for those same bytes. Their time difference
+    # per byte estimates the local cost of publishing a byte through VGPRs.
+    # The actual matrix load pays its own cache, alignment and concurrency costs.
+    local_ns_per_byte = 1 / profile.movement.ldg_sts_bw_gbs - 1 / profile.movement.sm_copy_bw_gbs
+    publish_us = max(store_us, bytes_per_cu * cu_count * local_ns_per_byte / 1000)
+    movement_us = memory_service_us + publish_us
+    read_us = shared_read_bytes / (occ.active_cu_count * shared_bytes_per_us)
+    operand_us = ledger.get("shared_operand_issue", {}).get("service_us", 0.0)
+    shared_port_us = store_us + max(read_us, operand_us)
+
+    panels = ledger["k_iterations_per_cta"]
+    shortest_panels = min(ledger["split_count_by_k_iterations"])
+    if panels_per_wait is None and operands:
+        waits = max(panels, sum(op.max_cta_waits for op in operands))
+        shortest_waits = max(shortest_panels, sum(op.min_cta_waits for op in operands))
+    else:
+        waits = ceil(panels / (panels_per_wait or 1))
+        shortest_waits = ceil(shortest_panels / (panels_per_wait or 1))
+    read_bytes = traffic.hbm_read_bytes + traffic.l2_only_bytes
+    cold = traffic.hbm_read_bytes / read_bytes if read_bytes else 0.0
+    latency_ns = cold * profile.memory.hbm_zero_load_latency_ns + (1 - cold) * profile.memory.l2_hit_latency_ns
+    wait_us = waits * latency_ns / 1000
+    # A CU may see one longest CTA or multiple cohorts of shorter tiles.
+    # Each must complete its load and publish the panel through shared memory.
+    longest_us = wait_us + largest / shared_bytes_per_us
+    shortest_us = shortest_waits * latency_ns / 1000 + smallest / shared_bytes_per_us
+    dependency_us = max(longest_us, ledger["residency_cohorts_on_busiest_cu"] * shortest_us)
+    return dict(staged_bytes=payload, staged_bytes_on_busiest_cu=bytes_per_cu,
+                movement_bw_gbs=profile.movement.ldg_sts_bw_gbs, movement_us=movement_us,
+                memory_service_us=memory_service_us, register_publish_us=publish_us,
+                shared_store_us=store_us, shared_port_us=shared_port_us,
+                waits_per_critical_cta=waits, mean_load_latency_ns=latency_ns,
+                one_cta_wait_us=wait_us, wave_dependency_service_us=dependency_us,
+                service_us=max(movement_us, shared_port_us, dependency_us))
 
 
 def _sample(table, coordinates):
@@ -30,6 +94,9 @@ def panel_source_fraction(operands, par_axes, red, tiles, splits, by_operand, gr
     row-major 16-bit operands packed along K, including batched/broadcast data.
     """
     weighted, requests = 0, 0
+    # Only the two K-panel streams issue these producer requests. A fused
+    # epilogue can read other tensors, such as a bias vector, after the K loop.
+    operands = [operand for operand in operands if operand[0] in by_operand]
     if len(operands) != 2:
         return None
     for name, _, varying, contiguous, element_bytes in operands:
@@ -43,13 +110,13 @@ def panel_source_fraction(operands, par_axes, red, tiles, splits, by_operand, gr
     return weighted / (grid * requests) if requests else None
 
 
-def _sample_cohort(ag_table, waves, requests, grid_per_cu, source_period):
-    """Interpolate cohort cadence with lower-endpoint clamping on grid density (grid_per_cu < min_measured), returning None above max_measured, and linear tail on requests > 16."""
+def _sample_cohort(ag_table, waves, requests, grid_per_cu, source_period, *, density_floor=False):
+    """Interpolate the probe; a density floor can price a measured subset of a larger grid."""
     def interp_grid(grid_table):
         keys = sorted((float(key), key) for key in grid_table)
-        if grid_per_cu > keys[-1][0]:
+        if grid_per_cu > keys[-1][0] and not density_floor:
             return None
-        clamped_g = max(keys[0][0], grid_per_cu)
+        clamped_g = max(keys[0][0], min(keys[-1][0], grid_per_cu))
         for pos, (right, key) in enumerate(keys):
             if clamped_g == right:
                 return _sample(grid_table[key], (source_period,))
@@ -102,19 +169,21 @@ def _sample_cohort(ag_table, waves, requests, grid_per_cu, source_period):
     return interp_waves(ag_table)
 
 
-def _probe_working_set_bytes(a_group, g_cu, reqs, period, cu_count, wave_size, bytes_per_lane, probe_trips=80):
-    """Estimate distinct global bytes touched by the unflushed 80-trip microprobe."""
-    g_blocks = max(1, int(round(g_cu * cu_count)))
-    half_panel_bytes = 0.5 * reqs * wave_size * bytes_per_lane
-    return min(period, probe_trips) * half_panel_bytes * (a_group + ceil(g_blocks / a_group))
+def residency_cohorts(grid_blocks, cu_count, blocks_per_cu):
+    """Yield (CTAs in one chip-wide resident wave, repetitions) in execution order."""
+    capacity = cu_count * blocks_per_cu
+    full, tail = divmod(grid_blocks, capacity)
+    if full:
+        yield capacity, full
+    if tail:
+        yield tail, 1
 
 
-def producer_cohort_service(ledger, profile, full_panels):
-    """Use a two-input BSM probe with the same grid, ring and source reuse.
+def producer_cohort_service(ledger, profile, full_panels, *, full_issue_waves=None):
+    """Accumulate elapsed BSM probe times for sequential resident waves.
 
-    Interpolation of the elapsed grid includes issue and CTA waits. It competes
-    with other service bounds by maximum. A hot ring and a streaming ring are
-    kept explicitly to show the effect of inter-CTA address sharing.
+    A raw probe ledger without residency metrics describes one resident wave.
+    With full_issue_waves, narrow CTAs also carry a same-work reference bound.
     """
     table = (profile.compute.matrix_load_issue or {}).get("bsm_producer_cohorts")
     if not table or full_panels < 2 or ledger["wave_size"] != table["wave_size"]:
@@ -133,7 +202,6 @@ def producer_cohort_service(ledger, profile, full_panels):
     waves = ledger["waves_per_cta"]
     requests = ledger.get("padded_full_panel_bsm_wave_requests") or ledger["full_panel_bsm_wave_requests"]
     cu_count = profile.quota.cu_count
-    grid_per_cu = ledger["grid_blocks"] / cu_count
     period = min(ledger["k_iterations_per_cta"], table["max_source_period"])
     fraction = ledger.get("distinct_panel_source_fraction")
     strides = ledger["cache_line_footprint"]["operands"].values()
@@ -148,46 +216,60 @@ def producer_cohort_service(ledger, profile, full_panels):
     spread = fractions[1] - fractions[0]
     mix = max(0.0, min(1.0, (fraction - fractions[0]) / spread)) if spread else 0.0
 
+    # Pack narrow CTAs into a reference CTA with one wave per subcore.
+    # Increasing its requests/CTA and reducing CTAs/CU by reciprocal factors
+    # preserves both requests per wave and total requests in the resident grid.
+    reference_scale = full_issue_waves / waves if full_issue_waves and waves < full_issue_waves else 1.0
+    geometries = [(waves, requests, 1.0)]
+    if reference_scale > 1:
+        geometries.append((full_issue_waves, requests * reference_scale, reference_scale))
+
     def cadence(g_val, source_period):
-        samples = [_sample_cohort(by_ring[str(a)], waves, requests, g_val, source_period)
-                   for a in table["a_groups"]]
-        if any(sample is None for sample in samples):
-            return None
-        return samples[0] + mix * (samples[1] - samples[0])
+        bounds = []
+        for probe_waves, probe_requests, scale in geometries:
+            samples = [_sample_cohort(by_ring[str(a)], probe_waves, probe_requests, g_val / scale,
+                                      source_period, density_floor=scale > 1) for a in table["a_groups"]]
+            if all(sample is not None for sample in samples):
+                bounds.append(samples[0] + mix * (samples[1] - samples[0]))
+        return max(bounds, default=None)
 
-    hot_ns = cadence(grid_per_cu, table["min_source_period"])
-    measured_ns = cadence(grid_per_cu, period)
-    if measured_ns is None or hot_ns is None:
-        return None
-
-    # First-principles cold-pass adjustment: CTAs in the first concurrent chip wave start with cold L2,
-    # and the microprobe itself must exceed 2x L2 capacity across 80 trips to reflect uncached DRAM fetches.
-    wave1_frac = ledger.get("first_wave_cta_fraction")
+    batches = ((grid, 1),)
+    if ledger.get("residency_cohorts_on_busiest_cu", 1) > 1:
+        batches = residency_cohorts(grid, cu_count, ledger["resident_blocks_on_busiest_cu"])
+    cohorts = []
+    grid_ns = hot_grid_ns = 0.0
     hbm_frac = ledger.get("cold_hbm_read_fraction")
-    effective_ns = measured_ns
-    l2_cap = getattr(profile.quota, "l2_cache_total_bytes", 0) or 0
-    if wave1_frac is not None and hbm_frac is not None and l2_cap > 0:
-        max_p = table["max_source_period"]
-        a_sh, a_un = table["a_groups"][0], table["a_groups"][1]
-        g_cold = max(0.5, grid_per_cu)
-        ws_sh = _probe_working_set_bytes(a_sh, g_cold, requests, max_p, cu_count, table["wave_size"], table["bytes_per_lane"])
-        if ws_sh > 2.0 * l2_cap:
-            cold_sh = _sample_cohort(by_ring[str(a_sh)], waves, requests, g_cold, max_p)
-        else:
-            cold_sh = _sample_cohort(by_ring[str(a_un)], waves, requests, 1.0, max_p)
-        ws_un = _probe_working_set_bytes(a_un, g_cold, requests, max_p, cu_count, table["wave_size"], table["bytes_per_lane"])
-        cold_un = _sample_cohort(
-            by_ring[str(a_un)], waves, requests, g_cold if ws_un > 2.0 * l2_cap else max(1.0, g_cold), max_p
-        )
-        if cold_sh is not None and cold_un is not None:
-            cold_pass_ns = cold_sh + mix * (cold_un - cold_sh)
-            cold_eff_frac = wave1_frac + (1.0 - wave1_frac) * hbm_frac
-            effective_ns = max(measured_ns, (1.0 - cold_eff_frac) * hot_ns + cold_eff_frac * cold_pass_ns)
+    for blocks, repeats in batches:
+        # The probe times the whole grid. Its density axis includes the lower
+        # chip contention of a partial wave, with the ready wait still in full.
+        density = blocks / cu_count
+        hot = cadence(density, table["min_source_period"])
+        measured = cadence(density, period)
+        if measured is None or hot is None:
+            return None
+        first = steady = measured
+        if hbm_frac is not None:
+            # A longer address period proxies a cold first pass. Keep the
+            # same address sharing and active grid at both cache endpoints.
+            streaming = cadence(density, table["max_source_period"])
+            if streaming is not None:
+                steady = max(measured, hot + hbm_frac * (streaming - hot))
+                first = max(steady, streaming) if not cohorts else steady
+        elapsed = first + (repeats - 1) * steady
+        grid_ns += elapsed
+        hot_grid_ns += repeats * hot
+        cohorts.append(dict(grid_ctas=blocks, active_cus=min(blocks, cu_count),
+                            ctas_per_cu=ceil(blocks / cu_count), probe_grid_per_cu=density, repetitions=repeats,
+                            total_service_us=full_panels * elapsed / 1000))
+        if reference_scale > 1:
+            cohorts[-1]["full_issue_reference"] = dict(
+                waves_per_cta=full_issue_waves, wave_requests_per_panel=requests * reference_scale,
+                grid_per_cu=density / reference_scale)
 
-    return dict(source=table["source"], producer_group=group, shared_slots=slots, ctas_per_cu=grid_per_cu,
+    return dict(source=table["source"], producer_group=group, shared_slots=slots, ctas_per_cu=grid / cu_count,
                 wave_requests_per_panel=requests, waves_per_cta=waves, full_panels=full_panels,
                 source_period=period, source_fraction=fraction, topology_fraction_range=fractions,
-                address_sharing_mix=mix, hot_grid_ns_per_panel=hot_ns, grid_ns_per_panel=effective_ns,
-                grid_service_us=full_panels * effective_ns / 1000,
-                scope="Grid-wide producer including ready waits. Source sharing is interpolated between the "
-                      "measured two-input topologies; fractional source coverage is clipped at their endpoints.")
+                address_sharing_mix=mix, hot_grid_ns_per_panel=hot_grid_ns, grid_ns_per_panel=grid_ns,
+                grid_service_us=full_panels * grid_ns / 1000, cohorts=cohorts,
+                scope="Sum of resident-wave producer times including ready waits. Source sharing is "
+                      "interpolated between the measured two-input topologies.")

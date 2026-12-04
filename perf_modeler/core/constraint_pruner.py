@@ -9,6 +9,11 @@ from dataclasses import replace
 from typing import Optional, Tuple
 
 from .matrix_inputs import bind_materialized_matrix_inputs
+from .attention_work import (
+    dense_online_attention_detail, explicit_online_exchange_bytes, online_attention_detail, online_tile_storage,
+)
+from .split_attention import split_attention_layout
+from .column_contraction import column_contractions
 from . import tiled_transpose
 from . import shared_dot
 from .materialized_launches import local_resources, serial_compute_groups
@@ -37,9 +42,11 @@ from ..schemas.types import (
     StorageSpace,
     SwizzleMode,
     ValueDomain,
+    WaitPolicy,
     WaveRoleMode,
 )
 from .row_reduction import row_primitive
+from .row_topk_service import row_group_lanes
 from .mapped_row_service import register_stream_program, register_stream_values
 from .row_gather import streams_gather_into_sum
 from .stage_graph import (
@@ -231,6 +238,47 @@ def derive_stage_occupancy(
     )
 
 
+def _staged_operands(st, strategy, tmap, axis_extents, streamed_axes):
+    """Yield each staged operand, its bytes per slot and its live slot count."""
+    if strategy.movement_engine not in (MovementEngine.LDG_STS, MovementEngine.BSM_DIRECT,
+                                        MovementEngine.TMA_BULK):
+        return
+    stage_tiles = strategy.tile_dict()
+    streamed = {a for a in streamed_axes if stage_tiles.get(a, axis_extents[a]) < axis_extents[a]}
+    has_streamed_smem = any(acc.can_stage_in_smem and not streamed.isdisjoint(acc.indexed_axes)
+                            for acc in st.accesses)
+    for acc in st.accesses:
+        if not acc.can_stage_in_smem:
+            continue
+        elems = 1.0
+        for ax_name in acc.indexed_axes:
+            t_dim = stage_tiles.get(ax_name, axis_extents.get(ax_name, 1))
+            elems *= (t_dim + 2 * acc.halo_pad_per_tile)
+        t_obj = tmap.get(acc.tensor_name)
+        elem_b = acc.bytes_per_point if acc.bytes_per_point is not None else (
+            t_obj.dtype.bytes_exact if t_obj else strategy.mul_dtype.bytes_exact
+        )
+        streams_in_loop = not streamed.isdisjoint(acc.indexed_axes)
+        # 单查询解码/窄查询块 (如 s_q=1, M_q<=16, <=4KiB) 在流式 KV 循环外直接常驻 MMA 操作数寄存器，不挤占 32KiB Shared 双缓冲配额
+        if (not streams_in_loop) and has_streamed_smem and (elems * elem_b <= 4096.0):
+            continue
+        pipe_mult = strategy.pipeline_stages if streams_in_loop else 1
+        yield acc, elems * elem_b, pipe_mult
+
+
+def online_score_exchange_bytes(spec, dag, stage, strategy, profile):
+    """Score publication through shared memory, including reuse of retired operand slots."""
+    if len(dag.stages) == 1 and dense_online_attention_detail(spec, stage, dag.axis_map()):
+        tiles = strategy.tile_dict()
+        rows = math.prod(tiles[a] for a in stage.active_axes[:-2])
+        return rows * tiles[stage.active_axes[-1]] * strategy.acc_dtype.bytes_exact
+    axis_extents = {a.name: a.extent for a in dag.axes}
+    streamed = {a.name for a in dag.axes if a.role == AxisRole.REDUCTION or not a.grid_parallel}
+    operands = list(_staged_operands(stage, strategy, spec.tensor_map(), axis_extents, streamed))
+    published, _ = explicit_online_exchange_bytes(dag, stage, strategy, profile, operands)
+    return published
+
+
 def estimate_shared_mem_bytes(
     spec: KernelSpec,
     dag: AlgorithmicDAG,
@@ -238,6 +286,12 @@ def estimate_shared_mem_bytes(
     profile: HardwareProfile,
 ) -> int:
     """基于片上 SharedStorage 生命周期复用分析，计算单个 Thread Block 的峰值片上 Shared Memory 字节数。"""
+    if len(dag.stages) == 1 and dag.stages[0].op_counts.tile_rescaling_axis:
+        stage = dag.stages[0]
+        online = dense_online_attention_detail(spec, stage, dag.axis_map())
+        if online:
+            shared, _ = online_tile_storage(online, stage, strategy)
+            return shared
     if shared_dot.is_shared_dot(dag):
         (rows,cols,depth), _ = shared_dot.geometry(dag,strategy)
         return 2 * depth * (rows + cols)
@@ -279,45 +333,29 @@ def estimate_shared_mem_bytes(
 
     # 1. 各子阶段主循环分块缓存需求 st_smem_list[idx]
     st_smem_list = [0.0 for _ in dag.stages]
-    if strategy.movement_engine in {
-        MovementEngine.LDG_STS,
-        MovementEngine.BSM_DIRECT,
-        MovementEngine.TMA_BULK,
-    }:
-        for idx, st in enumerate(dag.stages):
-            stage_tiles = strategy.for_stage(st.stage_id).tile_dict() if strategy.stage_tile_sizes else tiles
-            st_smem = 0.0
-            has_streamed_smem = any(
-                acc.can_stage_in_smem
-                and any(
-                    ax_name in streamed_axes
-                    and stage_tiles.get(ax_name, axis_extents.get(ax_name, 1)) < axis_extents.get(ax_name, 1)
-                    for ax_name in acc.indexed_axes
-                )
-                for acc in st.accesses
-            )
-            for acc in st.accesses:
-                if not acc.can_stage_in_smem:
-                    continue
-                elems = 1.0
-                for ax_name in acc.indexed_axes:
-                    t_dim = stage_tiles.get(ax_name, axis_extents.get(ax_name, 1))
-                    elems *= (t_dim + 2 * acc.halo_pad_per_tile)
-                t_obj = tmap.get(acc.tensor_name)
-                elem_b = acc.bytes_per_point if acc.bytes_per_point is not None else (
-                    t_obj.dtype.bytes_exact if t_obj else strategy.mul_dtype.bytes_exact
-                )
-                streams_in_loop = any(
-                    ax_name in streamed_axes
-                    and stage_tiles.get(ax_name, axis_extents.get(ax_name, 1)) < axis_extents.get(ax_name, 1)
-                    for ax_name in acc.indexed_axes
-                )
-                # 单查询解码/窄查询块 (如 s_q=1, M_q<=16, <=4KiB) 在流式 KV 循环外直接常驻 MMA 操作数寄存器，不挤占 32KiB Shared 双缓冲配额
-                if (not streams_in_loop) and has_streamed_smem and (elems * elem_b <= 4096.0):
-                    continue
-                pipe_mult = strategy.pipeline_stages if streams_in_loop else 1
-                st_smem += elems * elem_b * pipe_mult * pad_factor
-            st_smem_list[idx] = st_smem
+    online_stages = []
+    for idx, st in enumerate(dag.stages):
+        stage_strategy = strategy.for_stage(st.stage_id)
+        operands = list(_staged_operands(st, stage_strategy, tmap, axis_extents, streamed_axes))
+        st_smem_list[idx] = sum(size * slots for _, size, slots in operands) * pad_factor
+        if st.kind == StageKind.MMA_LOOP and st.op_counts.tile_rescaling_axis:
+            _, extra = explicit_online_exchange_bytes(dag, st, stage_strategy, profile, operands)
+            st_smem_list[idx] += extra
+            online_stages.append(st)
+
+    # A column CTA loops over its outer rows. The product tile, epilogue
+    # stripe and worker partials are allocated for one row and reused.
+    column_edge_elements = {}
+    column_reducers = set()
+    for column in column_contractions(spec, dag, strategy, profile.quota.wave_size):
+        idx = stage_pos[column.reducer_id]
+        column_reducers.add(column.reducer_id)
+        st_smem_list[idx] += column.shared_scratch_bytes
+        if column.staged_products:
+            depth_axis, = dag.stages[idx].reduction_axes
+            column_edge_elements[column.source_edge] = axis_extents[depth_axis] * column.column_tile
+        if column.output_edge:
+            column_edge_elements[column.output_edge] = column.column_tile
 
     # 2. 按阶段活跃区间累加片上张量边 (SMEM_TILE / SMEM_COMPRESSED)：
     #    - 自环流式边 (src == dst)：与宿主阶段主循环同时存活并按 pipeline_stages 多重缓冲；
@@ -329,10 +367,12 @@ def estimate_shared_mem_bytes(
         r_pol = res_map.get(edge.edge_id)
         if r_pol not in {ResidencePolicy.SMEM_TILE, ResidencePolicy.SMEM_COMPRESSED}:
             continue
-        elems = edge.elements_per_point
-        for ax_name in edge.indexed_axes:
-            t_dim = tiles.get(ax_name, axis_extents.get(ax_name, 1))
-            elems *= t_dim
+        if edge.edge_id in column_edge_elements:
+            elems = edge.elements_per_point * column_edge_elements[edge.edge_id]
+        else:
+            elems = edge.elements_per_point * math.prod(
+                tiles.get(axis, axis_extents.get(axis, 1)) for axis in edge.indexed_axes
+            )
         dt = (
             edge.compressed_dtype
             if (r_pol == ResidencePolicy.SMEM_COMPRESSED and edge.compressed_dtype is not None)
@@ -351,7 +391,7 @@ def estimate_shared_mem_bytes(
                 and tiles.get(ax_name, axis_extents.get(ax_name, 1)) < axis_extents.get(ax_name, 1)
                 for ax_name in edge.indexed_axes
             )
-            pipe_mult = strategy.pipeline_stages if streams_in_loop else 1
+            pipe_mult = strategy.pipeline_stages if streams_in_loop and edge.edge_id not in column_edge_elements else 1
             e_bytes = elems * dt.bytes_exact * pipe_mult * pad_factor
             s_idx = stage_pos.get(edge.src_stage_id)
             d_idx = stage_pos.get(edge.dst_stage_id)
@@ -379,7 +419,8 @@ def estimate_shared_mem_bytes(
 
     # 4. 跨 Wave 块内归约临时槽位
     waves_per_blk = max(1, strategy.block_threads // profile.quota.wave_size)
-    has_blk_reduce = any(st.kind == StageKind.REDUCTION_LOOP for st in dag.stages)
+    has_blk_reduce = any(st.kind == StageKind.REDUCTION_LOOP and st.stage_id not in column_reducers
+                         for st in dag.stages)
     reduce_scratch = (waves_per_blk * 32.0) if (has_blk_reduce and waves_per_blk > 1) else 0.0
     if (dag.dag_id == "paged_online_simt"
             and spec.tags.get("paged_kv", {}).get("candidate") == "packed_paged_online"
@@ -388,10 +429,80 @@ def estimate_shared_mem_bytes(
         stripe = tiles.get(value_axis, axis_extents.get(value_axis, 16))
         reduce_scratch = max(reduce_scratch, waves_per_blk * (stripe + 1) * 4.0)
 
-    if strategy.reduction_policy == ReductionPolicy.WAVE_PER_ROW:
+    if strategy.reduction_policy == ReductionPolicy.WAVE_PER_ROW and not online_stages:
         return 0  # Both the row and its reduction tree stay in one wave.
     raw_bytes = int(math.ceil(max(total_tile_smem, reduce_scratch) + private_atomic_smem))
     return raw_bytes
+
+
+def _cooperative_online_registers(spec, dag, stage, strategy, profile):
+    """Lane-local register words at the high-water mark of a staged QK/softmax/PV loop."""
+    from .compute_model import resolve_compute_unit_name
+
+    wave = profile.quota.wave_size
+    if (not stage.op_counts.tile_rescaling_axis or strategy.block_threads <= wave
+            or strategy.movement_engine not in (MovementEngine.LDG_STS, MovementEngine.BSM_DIRECT, MovementEngine.TMA_BULK)):
+        return 0
+    axes = dag.axis_map()
+    detail = online_attention_detail(spec, stage, axes)
+    mma = profile.compute.units.get(resolve_compute_unit_name("mma_auto", strategy))
+    if (not detail or "head_group_size" not in detail or not mma or not mma.mma_tile_mnk
+            or not online_score_exchange_bytes(spec, dag, stage, strategy, profile)):
+        return 0
+
+    tiles = strategy.tile_dict()
+    *outer, row, column, seq = stage.active_axes
+    folded = math.gcd(tiles.get(outer[-1], 1), detail["head_group_size"]) if outer else 1
+    groups = math.prod(tiles.get(a, axes[a].extent) for a in outer) // folded
+    rows = folded * tiles.get(row, detail["query_length"])
+    panel, stripe = tiles.get(seq, detail["sequence_capacity"]), tiles.get(column, detail["value_width"])
+    waves = math.ceil(strategy.block_threads / wave)
+    m, n, k = mma.mma_tile_mnk
+    row_tiles = math.ceil(rows / m)
+    key_tiles, value_tiles = math.ceil(panel / n), math.ceil(stripe / n)
+    key_steps, value_steps = math.ceil(detail["key_width"] / k), math.ceil(panel / k)
+    operand_bytes, acc_bytes = strategy.mul_dtype.bytes_exact, strategy.acc_dtype.bytes_exact
+    a_words = math.ceil(m * k * operand_bytes / (wave * 4))
+    b_elements = math.ceil(n * k / wave)
+    b_words = math.ceil(b_elements * operand_bytes / 4)
+    c_words = math.ceil(m * n * acc_bytes / (wave * 4))
+
+    # Each QK owner retains a complete depth sweep of Q, including native
+    # padding. Every PV fragment has a numerator that survives all KV panels.
+    query_rows = min(row_tiles, math.ceil(row_tiles * key_tiles / waves))
+    pv_fragments = math.ceil(row_tiles * value_tiles / waves)
+    persistent = groups * (query_rows * key_steps * a_words + pv_fragments * c_words)
+    persistent += 2 * math.ceil(groups * rows * panel / strategy.block_threads) * math.ceil(acc_bytes / 4)
+
+    # Lane-relative shared offsets can be hoisted across panels. Linear layouts
+    # fold token/depth increments into immediates; XOR maps give distinct offsets
+    # to different token rows. K is vector-read while V is gathered lane-scalar.
+    swizzled = strategy.swizzle_mode in (SwizzleMode.GLOBAL_SRC_XOR, SwizzleMode.SMEM_DST_XOR)
+    key_vectors = math.ceil(key_steps * b_words * 4 / strategy.vector_width_bytes)
+    key_offsets = key_vectors if swizzled else 1
+    value_offsets = value_steps * b_elements if swizzled else 1
+    value_columns = min(pv_fragments, value_tiles // math.gcd(value_tiles, waves))
+    addresses = key_offsets + value_columns * value_offsets
+    # One lane address per score/carry row in a native accumulator. K and V
+    # producers retain a global source (two words) and a shared destination.
+    addresses += 2 * math.ceil(m * n / wave) + 2 * strategy.pipeline_stages
+    if strategy.movement_engine != MovementEngine.TMA_BULK:
+        addresses += 2 * 2  # K and V per-lane global source pointers.
+
+    components = detail.get("pv_probability_components", 1) if strategy.mul_dtype == DType.BF16 else 1
+    qk = c_words + max(b_words, math.ceil(strategy.vector_width_bytes / 4))
+    unpacked = b_elements if operand_bytes < 4 else 0
+    pv = components * (c_words + a_words) + b_words + unpacked
+    # A deferred LDG/STS can keep its next K/V packets live through PV.
+    # With immediate publication their register slots can be reused by PV.
+    copy = 0
+    if strategy.movement_engine == MovementEngine.LDG_STS:
+        copy = sum(math.ceil(groups * panel * width * operand_bytes / (4 * strategy.block_threads))
+                   for width in (detail["key_width"], stripe))
+    temporaries = max(qk, pv, copy)
+    if strategy.wait_policy == WaitPolicy.DEFERRED and strategy.pipeline_stages > 1:
+        temporaries = max(qk, pv) + (strategy.pipeline_stages - 1) * copy
+    return persistent + addresses + temporaries
 
 
 def estimate_live_registers_per_thread(
@@ -432,7 +543,8 @@ def estimate_live_registers_per_thread(
         return r_sys + lane_elements * row["vector_live_words"] + row["scalar_live_words"]
     if dag.dag_id == "row_resident_topk":
         topk_meta = spec.tags["row_resident_topk"]
-        return r_sys + 2 * math.ceil(topk_meta["columns"] / max(1, wave_size)) + 4
+        lanes = row_group_lanes(topk_meta["columns"], wave_size)
+        return r_sys + 2 * math.ceil(topk_meta["columns"] / lanes) + 4
     if dag.dag_id == "register_simt_contraction":
         sc_meta = spec.tags["simt_contraction"]
         m_dim = int(sc_meta["m"])
@@ -445,11 +557,36 @@ def estimate_live_registers_per_thread(
     if program:
         return r_sys + register_stream_values(program, max(1, strategy.vector_width_bytes // 4))
 
+    # The producer streams a vector at a time; the same accumulator packet
+    # becomes the epilogue input. Neither edge retains a row or a K tile.
+    column_edges = set()
+    column_register_peak = 0
+    for column in column_contractions(spec, dag, strategy, wave_size):
+        column_edges.add(column.source_edge)
+        column_edges.add(column.output_edge)
+        source = next(st for st in dag.stages if st.stage_id == column.source_id)
+        elements = min(column.vector_elements, column.column_tile)
+        input_words = 0
+        for access in source.accesses:
+            if access.access_mode == "read" and access.tensor_name in tmap:
+                extent = elements if source.active_axes[-1] in access.indexed_axes else 1
+                input_words += math.ceil(extent * tmap[access.tensor_name].dtype.bytes_exact / 4)
+        acc_bytes = strategy.for_stage(column.reducer_id).acc_dtype.bytes_exact
+        acc_words = math.ceil(elements * acc_bytes / 4)
+        # Stored products are written individually; the reducer then folds
+        # shared scalars into its packet. Register workers fold while loading.
+        producer_words = input_words + (math.ceil(acc_bytes / 4) if column.staged_products else acc_words)
+        column_register_peak = max(column_register_peak, producer_words, acc_words)
+
     # 2. MMA 矩阵累加器与操作数分片寄存器
     r_mma_peak = 0
     for st in dag.stages:
         st_par_axes, st_red_axes = resolve_stage_axes(dag, st, strategy, False)
         if st.kind == StageKind.MMA_LOOP:
+            online_regs = _cooperative_online_registers(spec, dag, st, strategy.for_stage(st.stage_id), profile)
+            if online_regs:
+                r_mma_peak = max(r_mma_peak, online_regs)
+                continue
             # 提取该 MMA 阶段的非归约输出分块维度 (如 BM, BN)
             par_dims = [tiles.get(ax.name, ax.extent) for ax in st_par_axes]
             if len(par_dims) >= 2:
@@ -466,6 +603,10 @@ def estimate_live_registers_per_thread(
             c_tiles_per_wave = math.ceil((m_tiles * n_tiles) / mma_waves)
             acc_mult = 2 if strategy.acc_dtype == DType.FP64 else 1
             r_c = 4 * c_tiles_per_wave * acc_mult
+            attention = dense_online_attention_detail(spec, st, axis_map) if len(dag.stages) == 1 else None
+            if attention:
+                _, live_bytes = online_tile_storage(attention, st, strategy)
+                r_c = max(r_c, math.ceil(live_bytes / (n_thr * 4)))
             if strategy.matrix_accumulation == "k16_kahan":
                 r_c += 4 * c_tiles_per_wave  # An FP32 correction lives alongside each output.
             if strategy.matrix_accumulation in ("k16_fp32_add", "k16_kahan"):
@@ -501,7 +642,7 @@ def estimate_live_registers_per_thread(
                     )
                     for acc in st.accesses
                 )
-                if has_streamed_smem:
+                if has_streamed_smem and not attention:
                     for acc in st.accesses:
                         if not acc.can_stage_in_smem:
                             continue
@@ -598,6 +739,8 @@ def estimate_live_registers_per_thread(
         r_retain = 0
         for edge in dag.edges:
             if res_map.get(edge.edge_id) == ResidencePolicy.REGISTER_RETAIN and not edge.accumulator_epilogue:
+                if edge.edge_id in column_edges:
+                    continue
                 # An owner-local epilogue consumes the existing accumulator in place.
                 # The MMA register model already accounts for that fragment.
                 if streams_gather_into_sum(spec, dag, strategy, edge):
@@ -663,7 +806,7 @@ def estimate_live_registers_per_thread(
         # plus the 64-bit row pointer (pool + rows[t]) for every owned token.
         panel_state_regs = 3 * tokens
         return int(r_sys + q_regs + out_regs + panel_state_regs + r_vec + r_sfu)
-    return int(r_sys + max(r_mma_peak, r_vec) + r_retain + r_sfu)
+    return int(r_sys + max(r_mma_peak, r_vec, column_register_peak) + r_retain + r_sfu)
 
 
 def check_constraints_and_occupancy(
@@ -927,7 +1070,12 @@ def check_constraints_and_occupancy(
             )
         is_indexed_red = any(t.dtype == DType.INT64 and t.role == "output" for t in spec.tensors)
         elem_state_bytes = (strategy.acc_dtype.bytes_exact + 8.0) if is_indexed_red else strategy.acc_dtype.bytes_exact
-        total_hbm_footprint += par_vol * strategy.split_k * elem_state_bytes
+        online = dense_online_attention_detail(spec, dag.stages[0], axis_map) if len(dag.stages) == 1 else None
+        if online and strategy.acc_dtype == DType.FP32:
+            stripe = strategy.tile_dict()[dag.stages[0].active_axes[-2]]
+            total_hbm_footprint += split_attention_layout(online, stripe, strategy.split_k)["workspace_bytes"]
+        else:
+            total_hbm_footprint += par_vol * strategy.split_k * elem_state_bytes
     if total_hbm_footprint > q.hbm_capacity_bytes:
         return (
             False,

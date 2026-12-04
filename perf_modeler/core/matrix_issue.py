@@ -6,7 +6,7 @@ from itertools import product
 from functools import lru_cache
 
 from .matrix_cache_lines import matrix_cache_lines
-from .matrix_producer_cadence import panel_source_fraction, producer_cohort_service
+from .matrix_producer_cadence import StagedOperand, ldg_sts_producer_service, panel_source_fraction, producer_cohort_service
 from .matrix_wave_partition import feasible_wave_partitions
 from ..schemas.types import MovementEngine, ResidencePolicy, SwizzleMode, WaitPolicy, WaveRoleMode
 
@@ -52,7 +52,7 @@ def _matrix_operands(spec, dag, stage, strategy, unfused):
     return operands
 
 
-def _packed_projection_loads(par_axes, red, tiles, split, wave_size, lane_width, operands):
+def _packed_projection_loads(par_axes, red, tiles, split, wave_size, lane_width, operands, producer_waves=0):
     """Count an aligned packed schedule over physical operand rows and separate CTA/panel tails."""
     m, n = par_axes[-2:]
     kbase, extra = divmod(red.extent, split)
@@ -60,7 +60,8 @@ def _packed_projection_loads(par_axes, red, tiles, split, wave_size, lane_width,
     groups = []
     for axis in par_axes:
         groups.append(_tile_extents(axis.extent, tiles.get(axis.name, axis.extent)))
-    totals, by_operand, full, full_bsm = Counter(), {}, 0, 0
+    totals, by_operand, full, full_bsm, issue_geometry = Counter(), {}, 0, 0, {}
+    producer_work = {}
     for name, indexed, varying, contiguous, elem_bytes in operands:
         if red.name not in indexed or (m.name in indexed) == (n.name in indexed):
             continue
@@ -68,24 +69,38 @@ def _packed_projection_loads(par_axes, red, tiles, split, wave_size, lane_width,
         # order. If both panel axes are strided each active lane uses one scalar.
         contiguous_axis = next((a for a in contiguous if a in varying and a in (m.name, n.name, red.name)), None)
         counters = Counter()
+        peak_requests = Counter()
+        min_requests_per_cta = None
         full_panel_reads = full_panel_bsm = 0
+        grid_bytes = max_cta_bytes = max_cta_waits = 0
+        min_cta_bytes = min_cta_waits = math.inf
         for lengths in product(*groups):
             sizes = {a.name: item[0] for a, item in zip(par_axes, lengths)}
             ctas = math.prod(item[1] for item in lengths)
             for span, copies in ((kbase, split - extra), (kbase + 1, extra)):
+                if not (ctas and copies):
+                    continue
+                per_cta = Counter()
+                cta_bytes = cta_waits = 0
                 for depth, repeats in _tile_extents(span, k_tile):
-                    if not (ctas and copies and repeats):
+                    if not repeats:
                         continue
                     sizes[red.name] = depth
                     rows = math.prod(size for axis, size in sizes.items() if axis in varying and axis != contiguous_axis)
                     run = sizes.get(contiguous_axis, 1) if contiguous_axis in varying else 1
                     remaining = math.ceil(run * elem_bytes)
+                    if producer_waves:
+                        cta_bytes += remaining * rows * repeats
                     width = lane_width if contiguous_axis else max(1, math.ceil(elem_bytes))
                     issued = bsm_issued = 0
                     while remaining:
                         vectors, remaining = divmod(remaining, width)
                         requests = math.ceil(rows * vectors / wave_size)
                         if requests:
+                            if producer_waves:
+                                cta_waits += math.ceil(requests / producer_waves) * repeats
+                            peak_requests[width] = max(peak_requests[width], requests)
+                            per_cta[width] += requests * repeats
                             counters[width] += requests * ctas * copies * repeats
                             issued += requests
                             if width == 16:
@@ -94,11 +109,32 @@ def _packed_projection_loads(par_axes, red, tiles, split, wave_size, lane_width,
                     full_panel_reads = max(full_panel_reads, issued)
                     if depth == k_tile:
                         full_panel_bsm = max(full_panel_bsm, bsm_issued)
+                min_requests_per_cta = per_cta if min_requests_per_cta is None else min_requests_per_cta & per_cta
+                if producer_waves:
+                    grid_bytes += cta_bytes * ctas * copies
+                    max_cta_bytes = max(max_cta_bytes, cta_bytes)
+                    min_cta_bytes = min(min_cta_bytes, cta_bytes)
+                    max_cta_waits = max(max_cta_waits, cta_waits)
+                    min_cta_waits = min(min_cta_waits, cta_waits)
+        if producer_waves:
+            producer_work[name, indexed] = StagedOperand(grid_bytes, min_cta_bytes, max_cta_bytes,
+                                                         min_cta_waits, max_cta_waits)
         totals.update(counters)
         by_operand[name] = dict(counters)
+        issue_geometry[name] = {width: (peak, min_requests_per_cta[width]) for width, peak in peak_requests.items()}
         full += full_panel_reads
         full_bsm += full_panel_bsm
-    return totals, by_operand, full, full_bsm
+    return totals, by_operand, full, full_bsm, producer_work, issue_geometry
+
+
+def panel_loading_waves(spec, dag, stage, strategy, parallel, reduction, wave_size, unfused):
+    operands = _matrix_operands(spec, dag, stage, strategy, unfused)
+    *_, geometry = _packed_projection_loads(parallel, reduction, strategy.tile_dict(), strategy.split_k,
+                                            wave_size, strategy.vector_width_bytes, operands)
+    # Each operand's cooperative load loop starts at threadIdx.x. A wave that
+    # issues both streams counts once toward the active-wave bandwidth curve.
+    requests = max((peak for widths in geometry.values() for peak, _ in widths.values()), default=0)
+    return min(math.ceil(strategy.block_threads / wave_size), requests)
 
 
 def _load_rate(points, active_waves):
@@ -116,6 +152,52 @@ def _load_rate(points, active_waves):
             return previous_rate + fraction * (rate - previous_rate), "between_measured_waves"
         previous_waves, previous_rate = waves, rate
     return previous_rate, "highest_measured_wave_count"
+
+
+def _global_load_service(issue, direct, counts, geometry, waves, occ, cu_count):
+    """Price each operand's SIMD load loop using its own issuing waves and width."""
+    fraction = occ.active_cu_count / cu_count
+    resident = min(occ.blocks_per_cu_residency, occ.max_blocks_on_busiest_cu)
+    mean_blocks = min(resident, occ.grid_blocks / occ.active_cu_count)
+    groups, tail = divmod(occ.max_blocks_on_busiest_cu, resident)
+    paths, coverage, streams = {}, {}, {}
+    calibrated_requests, full_chip_us = Counter(), Counter()
+    hotspot_us = 0.0
+    max_issuing = 0.0
+    for operand, widths in counts.items():
+        streams[operand] = {}
+        for width, count in widths.items():
+            key = str(width)
+            path = "bsm" if direct and width == 16 else "ldg"
+            paths[key] = path
+            requests, min_per_cta = geometry[operand][width]
+            issuing = min(waves, requests)
+            active = mean_blocks * issuing
+            max_issuing = max(max_issuing, active)
+            stream = dict(waves_per_cta=issuing, resident_waves_per_active_cu=active, grid_requests=count)
+            streams[operand][key] = stream
+            points = issue["requests_per_us"].get(path, {}).get(key)
+            if not points:
+                continue
+            rate, scope = _load_rate(points, active)
+            stream.update(chip_requests_per_us=rate, coverage=scope)
+            coverage[key] = scope if coverage.get(key, scope) == scope else "per_operand_wave_counts"
+            calibrated_requests[key] += count
+            full_chip_us[key] += count / rate
+            # Even the shortest CTA has this many requests. At least one CU
+            # executes the final partial cohort after its full resident cohorts.
+            for repeats, blocks in ((groups, resident), (1, tail)):
+                if blocks:
+                    cu_rate = _load_rate(points, blocks * issuing)[0] / cu_count
+                    hotspot_us += repeats * blocks * min_per_cta / cu_rate
+    rates = {key: count / full_chip_us[key] for key, count in calibrated_requests.items() if count}
+    grid_us = sum(full_chip_us.values()) / fraction
+    detail = dict(source=issue["source"], path_by_lane_bytes=paths, scope="sustainable_hot_load_probe",
+                  active_cu_fraction=fraction, resident_waves_per_active_cu=max_issuing, operand_rates=streams,
+                  chip_wave_requests_per_us_by_lane_bytes=rates, wave_count_coverage=coverage,
+                  active_grid_us=grid_us, busiest_cu_us=hotspot_us,
+                  uncalibrated_lane_bytes=[key for key in paths if key not in rates])
+    return max(grid_us, hotspot_us), detail
 
 
 @lru_cache(maxsize=256)
@@ -184,7 +266,8 @@ def mma_owner_grid(rows, columns, waves):
 
 
 def _compare_packed_feed(ledger, probe, quota, occ, waves, width, swizzled, scalar_steps,
-                         pair_steps, critical_scalar_steps, critical_pair_steps, kept_columns):
+                         pair_steps, critical_scalar_steps, critical_pair_steps, kept_columns,
+                         owner_waves=None):
     """Cost two K16s per LDS128 from a separately measured K32 and register-only recurrence."""
     layout = "xor" if swizzled else "linear"
     points = probe["ns_per_k_pair_by_tile_k"].get(str(width), {}).get(layout)
@@ -214,7 +297,8 @@ def _compare_packed_feed(ledger, probe, quota, occ, waves, width, swizzled, scal
         return
     # Equal number of MMA instructions per K32; remove the common register-only
     # recurrence before scaling the old LDS64 service demand per issued read.
-    active = min(occ.active_waves_per_cu, waves * occ.grid_blocks / occ.active_cu_count)
+    active = (owner_waves if owner_waves is not None else waves) * min(
+        occ.blocks_per_cu_residency, occ.max_blocks_on_busiest_cu)
     slopes = {name: _load_rate({w: value[name] for w, value in points.items()}, active)[0]
               for name in ("lds64", "lds128", "register")}
     old = slopes["lds64"] - slopes["register"]
@@ -268,6 +352,14 @@ def single_bank_chain_cost(probe, waves, hot_panels, ns_per_panel, k_fragments, 
                 empty_wait_ns_per_panel=empty_ns)
 
 
+def _serial_consumer_service(ledger, one_cta_us):
+    """Retire uniform tiles on the CU's shared operand ports between serial fills."""
+    if not ledger.get("uniform_native_tiles"):
+        return one_cta_us
+    return max(ledger.get("shared_operand_issue", {}).get("service_us", 0.0),
+               ledger.get("residency_cohorts_on_busiest_cu", 1) * one_cta_us)
+
+
 def panel_group_service(ledger, profile, waves, full_panels, ns_per_panel, empty_ns, dependency_us):
     """Price the producer and consumer at the implemented BSM ready/wait cadence.
 
@@ -283,14 +375,16 @@ def panel_group_service(ledger, profile, waves, full_panels, ns_per_panel, empty
         return None
     curve = {int(w): t for w, t in probes["ns_per_extra_line_by_cta_waves"].items()}
     footprint = ledger["cache_line_footprint"]
-    if (waves < min(curve) or waves > max(curve) or ledger["wave_size"] != probes["wave_size"]
+    if (waves > max(curve) or ledger["wave_size"] != probes["wave_size"]
             or footprint["line_bytes"] != probes["line_bytes"]):
         return None
     extra_lines = sum(op.get("extra_row_phase_lines", [0])[0] for op in footprint["operands"].values())
     # The probe reports elapsed time for a whole active grid. Scale by issued
     # lines, and use one cohort in the CTA dependence bound below.
     grid = ledger["grid_blocks"]
-    line_ns = _load_rate(curve, waves)[0]
+    # Below the row-pitch probe's wave range only the panel-window calibration
+    # applies. A missing stride surcharge does not eliminate the bank handoff.
+    line_ns = _load_rate(curve, waves)[0] if waves >= min(curve) else 0.0
     extra_us = extra_lines * line_ns / (1000 * max(grid, probes["grid_ctas"]))
     measured_panels = full_panels
     if schedule["schedule"] == "rolling":
@@ -300,33 +394,53 @@ def panel_group_service(ledger, profile, waves, full_panels, ns_per_panel, empty
         measured_panels = max(0, full_panels - max(0, schedule["shared_slots"] - 2))
     transfer_us = measured_panels * max(0.0, ns_per_panel - empty_ns) / 1000
     operand_us = ledger.get("shared_operand_issue", {}).get("one_cta_service_us", 0.0)
-    # The isolated producer exposes extra line lookups. In a complete CTA they
-    # can overlap address and issue work. Keep the serial limit as a diagnostic.
-    cohort = ledger.get("producer_cohort_service")
-    producer_us = max(transfer_us, extra_us, cohort["grid_service_us"] if cohort else 0.0)
-    if ledger.get("mma_waves_per_cta", 2) == 1 and waves > 1:
-        eta_smem = max(
-            0.0, min(1.0, profile.compute.co_issue_eta_same_wave.get("mma__shared_load", 0.70))
-        )
+    producer_us = max(transfer_us, extra_us)
+    single_owner = ledger.get("mma_waves_per_cta", 2) == 1 and waves > 1
+    serial_phases = schedule["schedule"] == "single_bank_groups" or schedule["shared_slots"] == 1
+    if single_owner:
+        eta_smem = max(0.0, min(1.0, profile.compute.co_issue_eta_same_wave.get("mma__shared_load", 0.70)))
         consumer_us = max(operand_us, dependency_us) + (1.0 - eta_smem) * min(operand_us, dependency_us)
-        elapsed_us = producer_us + consumer_us
     else:
         consumer_us = max(operand_us, dependency_us)
-        if schedule["schedule"] == "single_bank_groups" or schedule["shared_slots"] == 1:
-            # Reads of this group's shared operands must finish before the only
-            # bank can be overwritten. MMA can run while those reads complete.
-            elapsed_us = producer_us + consumer_us
-        else:
-            elapsed_us = max(producer_us, consumer_us)
+    elapsed_us = producer_us + consumer_us if serial_phases else max(producer_us, consumer_us)
+    fill_us = drain_us = 0.0
+    if schedule["schedule"] in ("double_buffered_groups", "single_bank_groups"):
+        group_size = schedule["panels_per_wait"]
+        panels = ledger.get("k_iterations_per_cta", full_panels)
+        # All groups before the last are full. The consumer's final K panel
+        # may contain fewer native K fragments, and the full-panel producer
+        # calibration omits that partial panel.
+        before_last = (panels - 1) // group_size
+        consumer_panels = panels - 1 + ledger.get("last_panel_fragment_fraction", 1.0)
+        fill_us = producer_us * min(group_size, full_panels) / full_panels if full_panels else 0.0
+        full_consumer_us = consumer_us * min(group_size, consumer_panels) / consumer_panels
+        drain_us = consumer_us - before_last * full_consumer_us
+        if schedule["schedule"] == "double_buffered_groups":
+            prior_elapsed = (fill_us + full_consumer_us + (before_last - 1) * max(fill_us, full_consumer_us)
+                             if before_last else 0.0)
+            elapsed_us = max(prior_elapsed, producer_us) + drain_us
+    cohorts = ledger.get("residency_cohorts_on_busiest_cu", 1)
+    grid_producer_us = (ledger.get("producer_cohort_service") or {}).get("grid_service_us", 0.0)
+    # The grid producer is measured with every resident CTA issuing BSM.
+    # For a reused bank, budget CU-shared consumer service once across those
+    # CTAs. Separate banks can overlap except for the last consumer group.
+    grid_consumer_us = 0.0
+    if ledger.get("uniform_native_tiles"):
+        grid_consumer_us = _serial_consumer_service(ledger, consumer_us) if serial_phases else drain_us
+    grid_us = max(cohorts * elapsed_us, grid_producer_us + grid_consumer_us)
     return dict(full_panels=full_panels, calibrated_cadence_panels=measured_panels,
                 producer_baseline_us=transfer_us, extra_row_phase_lines=extra_lines,
                 row_phase_service_us=extra_us, serial_producer_limit_us=transfer_us + extra_us,
                 consumer_operand_service_us=operand_us,
-                consumer_dependent_mma_us=dependency_us, one_cta_us=elapsed_us, source=probes["source"])
+                consumer_dependent_mma_us=dependency_us, one_cta_us=elapsed_us,
+                first_group_producer_us=fill_us, last_group_consumer_us=drain_us,
+                residency_cohorts=cohorts, grid_producer_service_us=grid_producer_us,
+                grid_serial_consumer_us=grid_consumer_us,
+                grid_service_us=grid_us, source=probes["source"])
 
 
 def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffic,
-                        k_panels, *, spec, dag, stage, unfused, sustained=False, compiled=None):
+                        k_panels, *, spec, dag, stage, unfused, memory_service_us, sustained=False, compiled=None):
     m, n = par_axes[-2:]
     tiles = strategy.tile_dict()
     tm, tn, tk = (tiles.get(a.name, a.extent) for a in (m, n, red_axis))
@@ -339,6 +453,11 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
     k_fragments = (strategy.split_k - extra) * _tiled_fragments(k_per_split, tk, hk)
     k_fragments += extra * _tiled_fragments(k_per_split + 1, tk, hk)
     owners = batch_tile * math.ceil(min(m.extent, tm) / hm) * math.ceil(min(n.extent, tn) / hn)
+    consumer_waves = max(1, waves // 2) if strategy.wave_role_mode == WaveRoleMode.SPLIT_WAVE else waves
+    mma_waves = min(consumer_waves, owners)
+    resident_blocks = min(occ.blocks_per_cu_residency, occ.max_blocks_on_busiest_cu)
+    full_cohorts, tail_blocks = divmod(occ.max_blocks_on_busiest_cu, resident_blocks)
+    cohorts = full_cohorts + bool(tail_blocks)
     rate = unit.peak_rate_tops_sustained if sustained else unit.peak_rate_tops_burst
     native_mma = output_fragments * k_fragments
     longest_accumulator = _tiled_fragments(k_per_split + int(extra > 0), tk, hk)
@@ -352,21 +471,33 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
     # count. A request is a wave instruction, independent of cache sector replay.
     lane_width = strategy.vector_width_bytes
     operands = _matrix_operands(spec, dag, stage, strategy, unfused)
-    request_counts, per_operand, reads, full_bsm_reads = _packed_projection_loads(
-        par_axes, red_axis, tiles, strategy.split_k, profile.quota.wave_size, lane_width, operands)
     staged = traffic.smem_stage_load_bytes > 0
     direct = strategy.movement_engine == MovementEngine.BSM_DIRECT
+    engine = compiled["movement_engine"] if compiled else strategy.movement_engine.value
+    register_copy = staged and engine == MovementEngine.LDG_STS.value
+    producer_waves = waves - consumer_waves if strategy.wave_role_mode == WaveRoleMode.SPLIT_WAVE and waves > 1 else waves
+    request_counts, per_operand, reads, full_bsm_reads, producer_work, issue_geometry = _packed_projection_loads(
+        par_axes, red_axis, tiles, strategy.split_k, profile.quota.wave_size, lane_width, operands,
+        producer_waves if register_copy and not compiled else 0)
+    issuing_waves = max((peak for widths in issue_geometry.values() for peak, _ in widths.values()), default=0)
     ledger = dict(
         grid_blocks=occ.grid_blocks, k_iterations_per_cta=k_panels, total_cta_iterations=visits,
+        last_panel_fragment_fraction=math.ceil(((k_per_split + int(extra > 0)) % tk or tk) / hk) / math.ceil(tk / hk),
+        uniform_native_tiles=(not extra and all(a.extent % min(a.extent, tiles.get(a.name, a.extent)) == 0
+                                                for a in par_axes)),
         split_count_by_k_iterations=dict(split_panels),
         scope="native_output_fragments", wave_size=profile.quota.wave_size, waves_per_cta=waves,
         mma_tile_mnk=list(unit.mma_tile_mnk), native_mma_wave_instructions=native_mma,
-        mma_wave_instructions=native_mma, mma_waves_per_cta=min(waves, owners),
+        mma_wave_instructions=native_mma, mma_waves_per_cta=mma_waves,
+        blocks_on_busiest_cu=occ.max_blocks_on_busiest_cu,
+        resident_blocks_on_busiest_cu=resident_blocks, residency_cohorts_on_busiest_cu=cohorts,
+        tail_cohort_blocks=tail_blocks,
         independent_accumulator_fragments_per_cta=owners, scalar_ops_per_mma=unit.work_per_wave_inst,
         max_mma_wave_instructions_per_cta=owners * longest_accumulator,
         longest_accumulator_chain=longest_accumulator,
         peak_mma_wave_instructions_per_us=rate * 1e6 / unit.work_per_wave_inst,
         global_lane_bytes_requested=lane_width, full_panel_packed_global_wave_loads=reads,
+        panel_load_waves_per_cta=min(waves, issuing_waves),
         full_panel_bsm_wave_requests=full_bsm_reads,
         packed_global_wave_loads_per_operand=per_operand,
         full_panel_packed_shared_wave_stores=reads if staged and not direct else 0,
@@ -399,6 +530,11 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
     footprint["unresolved_operands"] = sorted(set(footprint["unresolved_operands"]) |
                                               (per_operand.keys() - footprint["operands"].keys()))
     ledger["cache_line_footprint"] = footprint
+    if staged:
+        # Minimum over base alignments, with adjacent K panels reusing their
+        # boundary line. The footprint already includes the entire CTA grid.
+        retained = footprint["adjacent_k_retained"]
+        ledger["staged_l2_read_service_us"] = retained["whole_chip_l2_full_line_service_us"][0]
     ledger["global_wave_loads_by_lane_bytes"] = dict(request_counts)
     ledger["load_count_scope"] = ("compiled_loop_and_prologue" if compiled else "aligned_operand_spans_with_vector_tails")
     ledger["global_load_issue_service_us"] = 0.0
@@ -414,11 +550,11 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
         # A K-major lowering keeps A until the next output row and keeps the B
         # column fragments in registers. The calibrated pair consists of two
         # equal 64-bit loads; each distinct operand incurs half its bank work.
-        owner_waves = max(1, waves // 2) if strategy.wave_role_mode == WaveRoleMode.SPLIT_WAVE else waves
         pitch = math.ceil(tn / hn)
-        owner_grid = (mma_owner_grid(math.ceil(tm / hm), pitch, owner_waves)
+        owner_grid = (mma_owner_grid(math.ceil(tm / hm), pitch, consumer_waves)
                       if strategy.wave_role_mode == WaveRoleMode.SAME_WAVE else None)
         all_a = all_b = max_in_cta = 0
+        min_loads_per_step = min_atoms_per_step = math.inf
         for m_span, m_tiles in _tile_extents(m.extent, tm):
             for n_span, n_tiles in _tile_extents(n.extent, tn):
                 if not m_tiles * n_tiles:
@@ -427,22 +563,41 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
                 if owner_grid:
                     a, b = grid_fragment_loads(rows, columns, *owner_grid)
                 else:
-                    a, b = mma_fragment_loads(rows, columns, pitch, owner_waves)
+                    a, b = mma_fragment_loads(rows, columns, pitch, consumer_waves)
                 count = batch * m_tiles * n_tiles * k_fragments
                 all_a += a * count
                 all_b += b * count
                 max_in_cta = max(max_in_cta, batch_tile * (a + b) * longest_accumulator)
+                min_loads_per_step = min(min_loads_per_step, a + b)
+                min_atoms_per_step = min(min_atoms_per_step, rows * columns)
         active_cus = max(1, occ.active_cu_count)
-        fragment_per_cu = max(max_in_cta, (all_a + all_b) / active_cus)
-        per_cu = max(owners * longest_accumulator, native_mma / max(1, occ.active_cu_count))
+        # The shared-operand probe reports issue capacity for a saturated CU.
+        # Only waves that own output fragments issue these LDS instructions.
+        # Concurrent CTAs can fill otherwise idle subcores; a partial final
+        # cohort cannot borrow owners from a CTA that has already completed.
+        subcores = profile.quota.subcores_per_cu
+        one_cta_capacity = min(1.0, mma_waves / subcores)
+        min_batch = math.prod((a.extent % tiles.get(a.name, a.extent) or tiles.get(a.name, a.extent))
+                              for a in par_axes[:-2])
+        min_steps = min_batch * _tiled_fragments(k_per_split, tk, hk)
+        min_in_cta = min_loads_per_step * min_steps
+        cohort_ctas = sum(repeats * blocks / min(1.0, blocks * mma_waves / subcores)
+                          for repeats, blocks in ((full_cohorts, resident_blocks), (1, tail_blocks)) if blocks)
+        one_cta_work = max_in_cta / one_cta_capacity
+        fragment_per_cu = max(max_in_cta, min_in_cta * occ.max_blocks_on_busiest_cu, (all_a + all_b) / active_cus)
+        issue_work = max(one_cta_work, min_in_cta * cohort_ctas, fragment_per_cu)
+        min_mma_in_cta = min_atoms_per_step * min_steps
+        per_cu = max(owners * longest_accumulator, min_mma_in_cta * occ.max_blocks_on_busiest_cu, native_mma / active_cus)
+        unreused_work = max(per_cu, owners * longest_accumulator / one_cta_capacity, min_mma_in_cta * cohort_ctas)
         ledger["shared_operand_issue"] = dict(source=operand_probe["source"], bank_rounds_per_mma_wave=rounds,
                                               wave_owner_grid=owner_grid, linear_wave_pitch_fragments=pitch,
                                               scope="wave_register_reuse_within_one_k_fragment",
                                               critical_mma_waves=per_cu, a_fragment_wave_loads=all_a,
                                               b_fragment_wave_loads=all_b, critical_fragment_loads=fragment_per_cu,
+                                              owner_waves_per_cta=mma_waves, one_cta_issue_fraction=one_cta_capacity,
                                               unreused_fragment_wave_loads=2*native_mma,
-                                              unreused_service_us=rounds * per_cu * operand_probe["ns_per_bank_round"] / 1000,
-                                              service_us=0.5 * rounds * fragment_per_cu * operand_probe["ns_per_bank_round"] / 1000)
+                                              unreused_service_us=rounds * unreused_work * operand_probe["ns_per_bank_round"] / 1000,
+                                              service_us=0.5 * rounds * issue_work * operand_probe["ns_per_bank_round"] / 1000)
         pair_probe = issue.get("packed_k_pair")
         if pair_probe and tk % 32 == 0 and strategy.wave_role_mode == WaveRoleMode.SAME_WAVE:
             pair_steps = sum(slices * _tiled_fragments(span, tk, 32) for span, slices in (
@@ -452,7 +607,7 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
             _compare_packed_feed(ledger["shared_operand_issue"], pair_probe, profile.quota, occ, waves,
                                  tk, strategy.swizzle_mode == SwizzleMode.GLOBAL_SRC_XOR, k_fragments,
                                  pair_steps, longest_accumulator, _tiled_fragments(k_per_split + int(extra > 0), tk, 32),
-                                 kept)
+                                 kept, owner_waves=mma_waves)
             if direct and batch_tile == 1 and strategy.split_k == 1 and unit.mma_tile_mnk == (16, 16, 16):
                 # These are hardware-mapping alternatives, distinct from global split-K.
                 # Keep instruction counts in the stage ledger. Their joint MMA/operand
@@ -466,35 +621,51 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
                         workload_scope="Full padded K32 panels and FP32 shared exchange with no global split-K",
                         alternatives=options)
         operand = ledger["shared_operand_issue"]
-        operand["one_cta_service_us"] = operand["service_us"] * max_in_cta / max(1, fragment_per_cu)
+        operand["one_cta_service_us"] = operand["service_us"] * one_cta_work / issue_work
     if issue:
-        fraction = occ.active_cu_count / profile.quota.cu_count
-        active = min(occ.active_waves_per_cu, waves * occ.grid_blocks / occ.active_cu_count)
         direct_path = ledger["movement_engine"] == MovementEngine.BSM_DIRECT.value
-        paths, rates, coverage = {}, {}, {}
-        for width in request_counts:
-            path = "bsm" if direct_path and width == 16 else "ldg"
-            points = issue["requests_per_us"].get(path, {}).get(str(width))
-            paths[str(width)] = path
-            if points:
-                rates[str(width)], coverage[str(width)] = _load_rate(points, active)
-        ledger["global_load_issue_service_us"] = sum(
-            count / (rates[str(width)] * fraction)
-            for width, count in request_counts.items() if str(width) in rates)
-        ledger["global_load_issue_rate"] = dict(
-            source=issue["source"], path_by_lane_bytes=paths, scope="sustainable_hot_load_probe",
-            active_cu_fraction=fraction, resident_waves_per_active_cu=active,
-            chip_wave_requests_per_us_by_lane_bytes=rates, wave_count_coverage=coverage,
-            uncalibrated_lane_bytes=[w for w in paths if w not in rates])
+        counts = per_operand
+        if compiled:
+            counts = {"compiled_loop": request_counts}
+            issue_geometry = {"compiled_loop": {width: (waves, count // occ.grid_blocks)
+                                                for width, count in request_counts.items()}}
+        ledger["global_load_issue_service_us"], ledger["global_load_issue_rate"] = _global_load_service(
+            issue, direct_path, counts, issue_geometry, waves, occ, profile.quota.cu_count)
         if direct_path and "bsm_wave_concurrency" in issue:
             ledger["global_load_issue_rate"]["bsm_wave_concurrency_source"] = issue["bsm_wave_concurrency"]["source"]
-    # A direct global-to-shared load owns its destination slot until the consumer
-    # releases it. Register-prefetched kernels can have another independent window.
-    # Limit only a known direct mover or a compiled buffering contract.
+    if register_copy:
+        staged_reads = [a for a in stage.accesses if "read" in a.access_mode and a.can_stage_in_smem]
+        staged_operands = [producer_work[a.tensor_name, a.indexed_axes] for a in staged_reads
+                           if (a.tensor_name, a.indexed_axes) in producer_work and not
+                           (a.grouped_axes or a.halo_pad_per_tile or a.is_indirect_gather
+                            or a.slice_dim is not None or a.elements_per_point != 1)]
+        # The traffic ledger covers every staged access, including indirect
+        # inputs and auxiliaries outside the two matrix projections.
+        payload = traffic.smem_stage_load_bytes
+        if staged_operands and len(staged_operands) == len(staged_reads):
+            payload = sum(op.grid_bytes for op in staged_operands)
+        access_names = {a.tensor_name for a in stage.accesses}
+        for (name, _), op in producer_work.items():
+            if name not in access_names:  # Materialized input supplied by a DAG edge.
+                staged_operands.append(op)
+                payload += op.grid_bytes
+        # A two-slot rolling pipeline has one current panel and one lookahead.
+        # The two input streams of the lookahead may share a scoreboard wait.
+        panels_per_wait = None
+        if compiled:
+            panels_per_wait = compiled["buffered_panels"]
+        elif strategy.wait_policy == WaitPolicy.DEFERRED and strategy.pipeline_stages > 1:
+            panels_per_wait = strategy.panel_group_size or max(1, strategy.pipeline_stages - 1)
+        shared_reads = traffic.smem_rw_bytes - (0 if direct else traffic.smem_stage_load_bytes)
+        producer = ldg_sts_producer_service(ledger, staged_operands, payload, shared_reads, traffic,
+                                            profile, occ, panels_per_wait,
+                                            max(memory_service_us, ledger["staged_l2_read_service_us"]))
+        ledger["ldg_sts_producer"] = producer
+        ledger["panel_window_service_us"] = producer["service_us"]
+    # Helper waves with no accumulator still rendezvous with the MMA owners.
+    # Keep the calibrated cooperative handoff floor for this mapping.
     if k_panels > 1 and staged and not compiled and strategy.movement_engine == MovementEngine.LDG_STS:
-        if (ledger["mma_waves_per_cta"] < waves
-                or strategy.wait_policy == WaitPolicy.IMMEDIATE
-                or strategy.pipeline_stages == 1):
+        if ledger["mma_waves_per_cta"] < waves:
             shadow_stages = strategy.pipeline_stages
             shadow_group = (2 if (shadow_stages >= 4 and strategy.wait_policy == WaitPolicy.DEFERRED) else 1)
             shadow = matrix_issue_ledger(
@@ -507,22 +678,26 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
                     panel_group_size=shadow_group,
                 ),
                 occ, profile, par_axes, red_axis, traffic, k_panels,
-                spec=spec, dag=dag, stage=stage, unfused=unfused, sustained=sustained, compiled=compiled,
+                spec=spec, dag=dag, stage=stage, unfused=unfused, memory_service_us=memory_service_us,
+                sustained=sustained, compiled=compiled,
             )
             ledger["panel_window_service_us"] = max(
                 ledger["panel_window_service_us"], shadow["panel_window_service_us"]
             )
+    group_service_inputs = None
     if k_panels > 1 and staged and (direct or compiled):
         slots = (compiled["buffered_panels"] if compiled else
                  strategy.pipeline_stages if strategy.wait_policy == WaitPolicy.DEFERRED else 1)
         group = strategy.panel_group_size if not compiled else None
+        if group is None and direct and not compiled and slots == 1:
+            group = 1
         if (group is None and direct and not compiled and slots > 1
-                and strategy.wait_policy == WaitPolicy.DEFERRED and strategy.wave_role_mode == WaveRoleMode.SAME_WAVE):
-            # The candidate next uses this many shared slots as one window in
-            # Little's law and in the panel probe. Expose that obligation to
-            # codegen. With just one bank, reusing slots also needs a release
-            # rendezvous after the previous group has finished reading them.
-            group = slots
+                and strategy.wait_policy == WaitPolicy.DEFERRED
+                and strategy.wave_role_mode in (WaveRoleMode.SAME_WAVE, WaveRoleMode.PINGPONG_WAVE_GROUP)):
+            # Two independent ping-pong groups each own a bank of slots. A
+            # single accumulator cannot alternate between two wave groups.
+            banks = min(2, mma_waves) if strategy.wave_role_mode == WaveRoleMode.PINGPONG_WAVE_GROUP else 1
+            group = slots // banks
         if group is not None:
             groups = math.ceil(k_panels / group)
             schedule = "rolling"
@@ -566,20 +741,21 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
                 ledger["bsm_dependent_handoff"] = dict(
                     path=handoff, waves_per_cta=waves, measured_ns=measured_ns,
                     hot_full_panel_fraction=hot_full_fraction, applied_mean_ns=handoff_ns,
-                    source=probe["source"])
-        # Little's law on one CTA's buffer slots, and over all blocks on the
-        # busiest CU. Fractional cohorts can progress concurrently.
+                    residency_cohorts=cohorts, source=probe["source"])
+        # Blocks of the final, partially filled residency cohort still have to
+        # execute their own panel waits before the kernel can finish.
         windows_per_cta = math.ceil(k_panels / slots) if group is not None else max(1.0, k_panels / slots)
         cta_us = windows_per_cta * (latency + handoff_ns) / 1000
-        resident = occ.blocks_per_cu_residency
         ledger.update(buffered_panels=slots, mean_panel_load_latency_ns=latency,
-                      panel_window_service_us=cta_us * max(1.0, occ.max_blocks_on_busiest_cu / resident))
+                      panel_window_service_us=max(ledger["panel_window_service_us"], cta_us * cohorts))
+        if "bsm_dependent_handoff" in ledger:
+            ledger["bsm_dependent_handoff"]["grid_handoff_us"] = windows_per_cta * cohorts * handoff_ns / 1000
         windows = (issue or {}).get("bsm_panel_windows")
         if direct and not compiled and full_bsm_reads and "producer_schedule" in ledger:
             ledger["distinct_panel_source_fraction"] = panel_source_fraction(
                 operands, par_axes, red_axis, tiles, strategy.split_k, per_operand, occ.grid_blocks)
             full = (k_per_split + int(extra > 0)) // tk
-            cohort = producer_cohort_service(ledger, profile, full)
+            cohort = producer_cohort_service(ledger, profile, full, full_issue_waves=profile.quota.subcores_per_cu)
             if cohort:
                 ledger["producer_cohort_service"] = cohort
                 ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"], cohort["grid_service_us"])
@@ -587,11 +763,17 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
             # Unlike the wait latency, producer issue work continues in both
             # schedules. Only use the 16 B, complete hot panels present in the
             # calibration. Tail and DRAM work still use the existing paths.
-            times = _panel_probe_times(windows, waves, max(full_bsm_reads, padded_reqs))
+            requests = max(full_bsm_reads, padded_reqs)
+            times = _panel_probe_times(windows, waves, requests)
+            full_issue_waves = profile.quota.subcores_per_cu
+            if waves < full_issue_waves:
+                # Fill one wave per subcore with the same request work per wave.
+                reference = _panel_probe_times(windows, full_issue_waves, requests * full_issue_waves / waves)
+                for key, ns in reference.items():
+                    times[key] = max(times.get(key, 0.0), ns)
             if times:
                 full = (k_per_split + int(extra > 0)) // tk
                 panels = full * (1.0-hbm_fraction)
-                cohorts = max(1.0, occ.max_blocks_on_busiest_cu / resident)
                 scenarios = {key: ns * panels * cohorts / 1000 for key, ns in times.items()}
                 # A source-only candidate can group two panels before waiting.
                 # A native implementation issuing one per wait has the serial case.
@@ -610,30 +792,9 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
                         if ledger["producer_schedule"]["schedule"] == "single_bank_groups":
                             ledger["single_bank_dependency"] = exclusive
                             ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"],
-                                                                    exclusive["one_cta_us"])
-                        combined = panel_group_service(ledger, profile, waves, full, times[schedule],
-                                                        exclusive["empty_wait_ns_per_panel"],
-                                                        exclusive["within_group_accumulator_dependency_us"])
-                        if combined:
-                            ledger["panel_group_service"] = combined
-                            ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"],
-                                                                    combined["one_cta_us"])
-        if (direct and not compiled and "producer_schedule" in ledger
-                and "producer_cohort_service" in ledger and "panel_group_service" not in ledger):
-            prod = ledger["producer_cohort_service"]["grid_service_us"]
-            sh_op = ledger.get("shared_operand_issue", {}).get("one_cta_service_us", 0.0)
-            clock = (profile.quota.active_clock_mhz_sustained if sustained
-                     else profile.quota.active_clock_mhz_burst)
-            dep_us = longest_accumulator * unit.true_latency_ticks / clock
-            sched = ledger["producer_schedule"]
-            if ledger.get("mma_waves_per_cta", 2) == 1 and waves > 1:
-                eta_smem = max(
-                    0.0, min(1.0, profile.compute.co_issue_eta_same_wave.get("mma__shared_load", 0.70))
-                )
-                cons = max(sh_op, dep_us) + (1.0 - eta_smem) * min(sh_op, dep_us)
-                ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"], prod + cons)
-            elif sched["schedule"] == "single_bank_groups" or sched["shared_slots"] == 1:
-                ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"], prod + max(sh_op, dep_us))
+                                                                    cohorts * exclusive["one_cta_us"])
+                        group_service_inputs = (full, times[schedule], exclusive["empty_wait_ns_per_panel"],
+                                                exclusive["within_group_accumulator_dependency_us"])
         if (direct and not compiled
                 and (strategy.wait_policy == WaitPolicy.IMMEDIATE or strategy.pipeline_stages == 1)):
             shadow = matrix_issue_ledger(
@@ -646,7 +807,8 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
                     wait_policy=WaitPolicy.DEFERRED,
                 ),
                 occ, profile, par_axes, red_axis, traffic, k_panels,
-                spec=spec, dag=dag, stage=stage, unfused=unfused, sustained=sustained, compiled=compiled,
+                spec=spec, dag=dag, stage=stage, unfused=unfused, memory_service_us=memory_service_us,
+                sustained=sustained, compiled=compiled,
             )
             sh_op = ledger.get("shared_operand_issue", {}).get("one_cta_service_us", 0.0)
             clock = (profile.quota.active_clock_mhz_sustained if sustained
@@ -656,7 +818,7 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
             ledger["panel_window_service_us"] = max(
                 ledger["panel_window_service_us"],
                 shadow["panel_window_service_us"],
-                cohort_us + max(sh_op, dep_us),
+                cohort_us + _serial_consumer_service(ledger, max(sh_op, dep_us)),
             )
     if not compiled:
         from .matrix_output import output_store_ledger
@@ -666,4 +828,31 @@ def matrix_issue_ledger(unit, strategy, occ, profile, par_axes, red_axis, traffi
     if strategy.matrix_accumulation != "mma_carry":
         from .matrix_arithmetic import arithmetic_ledger
         arithmetic_ledger(ledger, strategy, profile, occ, unit, red_axis.extent, sustained)
+        program = ledger["arithmetic_schedule"]
+        if "one_cta_operand_issue_us" in program:
+            ledger["shared_operand_issue"]["one_cta_service_us"] = program["one_cta_operand_issue_us"]
+
+    # Compose after the arithmetic program has selected its physical operand
+    # loads. A CTA split across K can issue a different LDS count per bank.
+    combined = panel_group_service(ledger, profile, waves, *group_service_inputs) if group_service_inputs else None
+    if combined:
+        ledger["panel_group_service"] = combined
+        ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"], combined["grid_service_us"])
+    elif "producer_cohort_service" in ledger:
+        prod = ledger["producer_cohort_service"]["grid_service_us"]
+        sh_op = ledger.get("shared_operand_issue", {}).get("one_cta_service_us", 0.0)
+        clock = profile.quota.active_clock_mhz_sustained if sustained else profile.quota.active_clock_mhz_burst
+        dep_us = ledger["longest_accumulator_chain"] * unit.true_latency_ticks / clock
+        sched = ledger["producer_schedule"]
+        cons = max(sh_op, dep_us)
+        serial_bank = sched["schedule"] == "single_bank_groups" or sched["shared_slots"] == 1
+        single_owner = ledger["mma_waves_per_cta"] == 1 and waves > 1
+        if single_owner:
+            eta_smem = max(0.0, min(1.0, profile.compute.co_issue_eta_same_wave.get("mma__shared_load", 0.70)))
+            cons += (1.0 - eta_smem) * min(sh_op, dep_us)
+        if serial_bank or single_owner:
+            grid_consumer = _serial_consumer_service(ledger, cons) if serial_bank else cons
+            ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"], prod + grid_consumer)
+        else:
+            ledger["panel_window_service_us"] = max(ledger["panel_window_service_us"], prod, cohorts * cons)
     return ledger

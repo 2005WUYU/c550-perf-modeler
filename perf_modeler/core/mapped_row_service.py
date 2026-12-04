@@ -5,6 +5,7 @@ from math import ceil, log2, prod
 
 from ..schemas.types import DType, MovementEngine, ResidencePolicy, StageKind
 from .matrix_issue import _load_rate
+from .row_reduction import shared_handoff_observation
 
 
 def row_epilogue_service(program, strategy, occupancy, profile, panel=None):
@@ -21,6 +22,7 @@ def row_epilogue_service(program, strategy, occupancy, profile, panel=None):
     shuffle_ticks = units["shfl"].true_latency_ticks
     reduction_ticks = (full + bool(tail) - 1) * add_ticks
     shared_bytes = 0
+    shared_panels = 0
     for elements, count in pieces:
         if row_tile > 1:
             coop_lanes = min(wave, max(16, 1 << (max(1, ceil(width / 8)) - 1).bit_length()))
@@ -34,25 +36,38 @@ def row_epilogue_service(program, strategy, occupancy, profile, panel=None):
             threads_for_row = threads
         reduction_ticks += count * ((ceil(elements / threads_for_row) - 1) * add_ticks + levels * (shuffle_ticks + add_ticks))
         if active_waves > 1:
+            shared_panels += count
             shared_bytes += count * active_waves * strategy.acc_dtype.bytes_exact
-    if program["reduction"] == "mean":
-        reduction_ticks += add_ticks
+    sync_us = 0.0
+    if shared_panels:
+        # A leader wave folds the published partials and broadcasts its scalar.
+        # The other waves must wait at both shared handoffs before consuming it.
+        pair, payload = shared_handoff_observation(profile, threads, occupancy.grid_blocks)
+        sync_us = shared_panels * ((pair or 0.0) + 2 * (payload or 0.0))
+        reduction_ticks += sync_us * profile.quota.active_clock_mhz_burst
     finish = {}
+    tree_ticks = []
     for inst in program["instructions"]:
         start = max((finish[p] for p in inst["predecessors"]), default=0.0)
-        work = reduction_ticks if inst["reduces"] else sum(
-            units[u].true_latency_ticks * n for u,n in inst["ops"].items() if u in units)
+        if inst["reduces"]:
+            work = reduction_ticks + add_ticks * (inst.get("reduction", program["reduction"]) == "mean")
+            tree_ticks.append(work)
+        else:
+            work = sum(units[u].true_latency_ticks * n for u,n in inst["ops"].items() if u in units)
         finish[inst["id"]] = start + work
+    shared_bytes *= len(tree_ticks)
     shared_traffic = 2 * shared_bytes * occupancy.grid_blocks
     handoff = shared_traffic / (1000 * profile.memory.shared_bank_free_bw_gbs)
     chain = (profile.memory.hbm_zero_load_latency_ns/1000
              + max(finish.values())/profile.quota.active_clock_mhz_burst) * occupancy.residency_waves_on_busiest_cu
     activity = profile.native_activity_envelope(threads, occupancy.grid_blocks)
     return {"primitive":program["reduction"],"rows":program["rows"],"columns":width,
-            "panel_elements":panel,"panels_per_row":full + bool(tail), "reduction_ticks":reduction_ticks,
+            "panel_elements":panel,"panels_per_row":full + bool(tail), "reduction_ticks":sum(tree_ticks),
+            "reduction_trees":len(tree_ticks),
             "shared_partial_bytes_per_cta_all_panels":shared_bytes,"shared_handoff_service_us":handoff,
             "dependent_path_us":chain,"empty_activity_observation":activity,"empty_kernel_body_us":activity["estimate_us"],
-            "scope":"One CTA retains each row; multi-wave reductions exchange wave partials in shared memory. Barrier stalls beyond the traffic and critical path are unresolved."}
+            "cta_barriers_per_row":2 * shared_panels * len(tree_ticks),"rendezvous_us_per_row":sync_us * len(tree_ticks),
+            "scope":"One CTA retains each row. A leader wave merges shared partials and broadcasts the scalar."}
 
 
 def fused_row_program(spec, dag, strategy, unfused):

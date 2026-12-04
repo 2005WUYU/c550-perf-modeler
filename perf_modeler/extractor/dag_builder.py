@@ -11,6 +11,7 @@ from typing import (
     Tuple,
 )
 from .returned_storage import covers_all_storage
+from ..core.attention_work import sdpa_head_group
 from ..core.compute_model import reports_flops
 from .destination_store import final_destination_store
 from .paged_kv import indexed_write_dependencies
@@ -62,7 +63,8 @@ def _detect_attention_subgraph(ops: Sequence[_TracedOp]) -> Optional[Tuple[int, 
             continue
         p_t, v_t = pv_op.inputs[0], pv_op.inputs[1]
         sm_idx = prod_map.get(p_t.name)
-        if sm_idx is None or ops[sm_idx].op_type != "softmax":
+        if (sm_idx is None or ops[sm_idx].op_type != "softmax"
+                or ops[sm_idx].attrs["dim"] != p_t.ndim - 1):
             continue
         sm_in = ops[sm_idx].inputs[0]
         queue: List[Tuple[TracerTensor, List[int]]] = [(sm_in, [])]
@@ -167,14 +169,12 @@ def _materialized_sdpa(op, online):
     intermediate = DType(op.attrs["accumulator_dtype"])
     q_read, k_read, v_read, *other = stage.accesses
     mask_reads, output = other[:-1], other[-1]
-    def qk_projection(read, t):
-        # Both matrices use their original feature width. This path calculates the entire rectangle.
-        head_ratio = op.attrs["kv_head_group_sizes"][0] if t is op.inputs[1] and t.ndim > 2 and t.shape[-3] > 1 else 1
-        return replace(read, indexed_axes=(*read.indexed_axes[:-1], channel.name),
-                       elements_per_point=1.0 / head_ratio)
+    def qk_projection(read):
+        # The materialized score matrix has its own contraction axis.
+        return replace(read, indexed_axes=(*read.indexed_axes, channel.name), elements_per_point=1)
     qk = StageNode("sdpa_qk", "QK to score matrix", StageKind.MMA_LOOP,
                    (*score_axes, channel.name), StageOpCounts({"mma_auto": 2.0}),
-                   [qk_projection(q_read, op.inputs[0]), qk_projection(k_read, op.inputs[1])],
+                   [qk_projection(q_read), qk_projection(k_read)],
                    reduction_axes=(channel.name,), primitive_ids=(op.op_id,))
     mask = op.attrs["mask_kind"]
     point_ops = {"sfu_exp2": 1.0, "valu_f32": 4.0 + (op.attrs["scale"] != 1) + (mask == "additive")}
@@ -182,13 +182,11 @@ def _materialized_sdpa(op, online):
         point_ops["ialu_u32"] = 1.0
     sm = StageNode("sdpa_softmax", "Scaled, masked safe softmax", StageKind.REDUCTION_LOOP, score_axes,
                    StageOpCounts(point_ops), mask_reads, reduction_axes=(seq,), primitive_ids=(op.op_id,))
-    v = op.inputs[2]
-    head_ratio = op.attrs["kv_head_group_sizes"][1] if v.ndim > 2 and v.shape[-3] > 1 else 1
     # Materialized floating probabilities retain accumulator precision during the value contraction.
     pv_unit = "mma_f64" if intermediate == DType.FP64 else "vfma_f32"
     pv = StageNode("sdpa_pv", "Probability times value", StageKind.REDUCTION_LOOP,
                    (*batch, row, value_width, seq), StageOpCounts({pv_unit: 2.0}),
-                   [replace(v_read, elements_per_point=1.0 / head_ratio), output],
+                   [replace(v_read, elements_per_point=1), output],
                    reduction_axes=(seq,), primitive_ids=(op.op_id,))
     edges = [TensorEdge(name, src, dst, score_axes, intermediate,
                         allowed_residences=(ResidencePolicy.MATERIALIZE_GLOBAL,))
@@ -258,6 +256,7 @@ def _build_general_dags(
     # 1. 构建未融合逐阶段参考图 (unfused_eager_dag)
     eager_stages: List[StageNode] = []
     eager_edges: List[TensorEdge] = []
+    segment_views = {}
     producer_stage_of: Dict[str, Tuple[str, Tuple[str, ...], DType]] = {}
 
     def _producer_for(inp: TracerTensor) -> Optional[Tuple[str, Tuple[str, ...], DType]]:
@@ -325,6 +324,55 @@ def _build_general_dags(
                                           accesses=accesses, prefix_scan=dict(op.attrs)))
             producer_stage_of[out_t.name] = (st_id, axes, out_t.dtype)
 
+        elif op.op_type == "repeat_interleave":
+            source, = op.inputs
+            axis, repeats = op.attrs["dim"], op.attrs["repeats"]
+            axes = _shape_axes(out_t.shape)
+            reads = tuple(a for a, n, stride in zip(axes, source.shape, source.strides) if n > 1 and stride)
+            group = ((axes[axis], repeats),) if axes[axis] in reads and repeats > 1 else ()
+            accesses = []
+            parent = _producer_for(source)
+            if parent:
+                eager_edges.append(TensorEdge(
+                    f"e_{parent[0]}_to_{st_id}_{source.name}", parent[0], st_id, reads, source.dtype,
+                    elements_per_point=1 / repeats if group else 1,
+                    allowed_residences=(ResidencePolicy.MATERIALIZE_GLOBAL,)))
+            else:
+                accesses.append(TensorAccessSpec(_resolve_input_contract_name(source), "read", reads, grouped_axes=group))
+            if out_t.name in final_names and out_t.root_name in all_contracts:
+                accesses.append(TensorAccessSpec(out_t.root_name, "write", axes))
+            eager_stages.append(StageNode(st_id, "Materialize repeated elements", StageKind.SIMT_LOOP,
+                                          axes, StageOpCounts({}, logical_flops_per_iter=0), accesses))
+            producer_stage_of[out_t.name] = (st_id, axes, out_t.dtype)
+
+        elif op.op_type == "cat":
+            axis = op.attrs["dim"]
+            axes = _shape_axes(out_t.shape)
+            accesses = []
+            for slot, value in enumerate(op.inputs):
+                if not value.numel():
+                    continue
+                # A segment supplies only its own interval along the concatenation axis.
+                span = value.shape[axis] / out_t.shape[axis]
+                parent = _producer_for(value)
+                if parent:
+                    edge_id = f"e_{parent[0]}_to_{st_id}_segment_{slot}"
+                    segment_views[edge_id] = value
+                    eager_edges.append(TensorEdge(edge_id, parent[0], st_id, axes, value.dtype,
+                        elements_per_point=span, allowed_residences=(ResidencePolicy.MATERIALIZE_GLOBAL,)))
+                else:
+                    accesses.append(TensorAccessSpec(_resolve_input_contract_name(value), "read", axes,
+                                                     elements_per_point=span))
+            if out_t.name in final_names and out_t.root_name in all_contracts:
+                accesses.append(TensorAccessSpec(out_t.root_name, "write", axes))
+            counts = {"ialu_u32": 6.0}
+            converted = sum(t.numel() for t in op.inputs if t.dtype != out_t.dtype)
+            if converted:
+                counts["cvt"] = converted / out_t.numel()
+            eager_stages.append(StageNode(st_id, "Concatenate tensor segments", StageKind.SIMT_LOOP,
+                                          axes, StageOpCounts(counts, logical_flops_per_iter=0), accesses))
+            producer_stage_of[out_t.name] = (st_id, axes, out_t.dtype)
+
         elif op.op_type == "topk":
             if not out_t.numel():
                 continue
@@ -369,7 +417,7 @@ def _build_general_dags(
 
         elif op.op_type == "sdpa":
             stage, out_ax, reads = _sdpa_stage(op, _get_axis)
-            for inp, axes, elements in reads:
+            for slot, (inp, axes, elements) in enumerate(reads):
                 parent = _producer_for(inp)
                 if parent is not None:
                     eager_edges.append(TensorEdge(
@@ -378,8 +426,23 @@ def _build_general_dags(
                     ))
                 else:
                     name = _resolve_input_contract_name(inp)
+                    groups = ()
+                    if slot in (1, 2) and len(stage.active_axes) >= 4:
+                        singleton = inp.ndim == 2 or inp.shape[-3] == 1
+                        group = out_t.shape[-3] if singleton else op.attrs["kv_head_group_sizes"][slot - 1]
+                        if group > 1:
+                            head = stage.active_axes[-4]
+                            groups = ((head, group),)
+                            if singleton:
+                                axes = (*axes[:-2], head, *axes[-2:])
+                            else:
+                                elements *= group
+                    if slot in (0, 1):
+                        # Every independent V stripe needs all Q/K channels for its scores.
+                        axes = axes[:-1]
+                        elements *= op.attrs["value_width"]
                     stage.accesses.append(TensorAccessSpec(name, "read", axes,
-                        elements_per_point=elements, can_stage_in_smem=True))
+                        elements_per_point=elements, grouped_axes=groups, can_stage_in_smem=True))
             returned = next((t for t in final_outputs if t.producer_op_id == op.op_id), None)
             if returned is not None:
                 stage.accesses.append(TensorAccessSpec(returned.root_name, "write", out_ax))
@@ -458,12 +521,12 @@ def _build_general_dags(
             elif op.op_type == "softmax":
                 r_dims = (int(op.attrs["dim"]),)
                 op_c = {"sfu_exp2": 1.0, "valu_f32": 4.0}
-            elif op.op_type == "rms_norm":
-                r_dims = (int(op.attrs["dim"]),)
-                op_c = {"vfma_f32": 1.0, "valu_f32": 2.0, "sfu_rsqrt": 1.0 / max(1, x_t.shape[-1])}
             else:
-                r_dims = (int(op.attrs["dim"]),)
-                op_c = {"vfma_f32": 2.0, "valu_f32": 3.0, "sfu_rsqrt": 1.0 / max(1, x_t.shape[-1])}
+                r_dims = op.attrs["dims"]
+                normalized_elements = math.prod(x_t.shape[i] for i in r_dims)
+                centered = int(op.op_type == "layer_norm")
+                op_c = {"vfma_f32": 1.0 + centered, "valu_f32": 2.0 + centered,
+                        "sfu_rsqrt": 1.0 / max(1, normalized_elements)}
             iteration_shape = x_t.shape
             if (len(ctx.ops) == 1 and len(op.inputs) == 1 and x_t.ndim > 2
                     and r_dims == (x_t.ndim - 1,) and x_t.is_contiguous()):
@@ -631,9 +694,9 @@ def _build_general_dags(
             producer_stage_of[out_t.name] = (st_id, out_ax, out_t.dtype)
 
         else:
-            # pointwise or cat
+            # Elementwise iteration over the output domain.
             out_ax = _shape_axes(out_t.shape)
-            op_c = {"ialu_u32": 6.0} if op.op_type == "cat" else dict(op.attrs.get("op_counts", {}))
+            op_c = dict(op.attrs.get("op_counts", {}))
             per_iter_flops = op.attrs.get("logical_flops_per_iter",
                                           sum(count for unit, count in op_c.items() if reports_flops(unit)))
             accs = []
@@ -707,17 +770,22 @@ def _build_general_dags(
     eager_edges.extend(indexed_write_dependencies(ctx.ops))
     # A transpose, slice or expand between the producer and consumer may
     # change both the physical stride and the alignment of the very same edge.
-    views = {t.name: t for op in ctx.ops for t in op.inputs}
     producer_ops = {f"st_{op.op_id}_{op.op_type}": op for op in ctx.ops}
     outputs_by_stage = {name: op.outputs[0] for name, op in producer_ops.items()}
+    remapped_elements = set(segment_views)
     for edge in eager_edges:
         prefix = f"e_{edge.src_stage_id}_to_{edge.dst_stage_id}_"
-        view = views.get(edge.edge_id.removeprefix(prefix))
+        value_name = edge.edge_id.removeprefix(prefix)
+        view = segment_views.get(edge.edge_id)
+        if view is None:
+            view = next((t for t in producer_ops[edge.dst_stage_id].inputs if t.name == value_name), None)
         if view is not None:
             edge.consumer_layout = (view.shape, view.strides, view.alignment_bytes)
         producer_op = producer_ops[edge.src_stage_id]
         produced = next((t for t in producer_op.outputs if view is not None and t.storage_origin == view.storage_origin),
                         outputs_by_stage[edge.src_stage_id])
+        if view is not None and produced.offset_bytes != view.offset_bytes:
+            remapped_elements.add(edge.edge_id)
         physical = output_writes.get(id(produced))
         if physical is not None and (len(producer_op.outputs) == 1 or view is not None):
             materialized_edge_stores[edge.edge_id] = physical
@@ -767,7 +835,7 @@ def _build_general_dags(
         # traverse the inner axis. The vector tile minimum applies to the
         # inner work, not to the number of independent rows in that CTA.
         axes = eager_stages[0].active_axes
-        shares_rows = len(axes) >= 2 and all(
+        shares_rows = not mma_axis_names and len(axes) >= 2 and all(
             stage.kind in {StageKind.REDUCTION_LOOP, StageKind.SIMT_LOOP}
             and stage.active_axes[:-1] == axes[:-1] and stage.active_axes
             and cloned_map[stage.active_axes[-1]].extent == cloned_map[axes[-1]].extent
@@ -882,9 +950,26 @@ def _build_general_dags(
         if bitonic is not None:
             dags.extend((bitonic, shared_bitonic(bitonic, op.attrs["dim"])))
     if len(ctx.ops) == 1 and ctx.ops[0].op_type == "sdpa":
+        args = ctx.ops[0].attrs
         eager_dag.dag_id = "sdpa_online"
         eager_dag.name = "SDPA with tiled online softmax"
         dags.append(_materialized_sdpa(ctx.ops[0], eager_dag))
+        if args["accumulator_dtype"] == "fp32":
+            outer = eager_stages[0].active_axes[:-3]
+            if outer:
+                # Adjacent query heads share one K and V operand within each
+                # group. Leading batch coordinates own independent CTAs.
+                group = sdpa_head_group(eager_stages[0])
+                divisors = tuple(t for t in range(1, group + 1) if group % t == 0)
+                tiles = {**dict.fromkeys(outer[:-1], (1,)), outer[-1]: divisors}
+                eager_dag.axes = [replace(a, tile_candidates=tiles[a.name]) if a.name in tiles else a
+                                  for a in eager_dag.axes]
+            length = args["kv_length"]
+            if args["mask_kind"] == "causal_upper_left":
+                length = min(length, args["query_length"])
+            if length > 1:
+                eager_dag.reduction_candidates = (ReductionPolicy.WAVE_SHUFFLE, ReductionPolicy.SPLIT_K_DETERMINISTIC)
+                eager_dag.split_k_candidates = tuple(1 << bit for bit in range(length.bit_length()))
 
     # 2. 构建融合候选图 (fused_kernel_dag)：合并连续同迭代域 SIMT_LOOP，并开放片上驻留边
     if len(eager_stages) > 1:
@@ -894,22 +979,29 @@ def _build_general_dags(
         src_fanout = Counter(e.src_stage_id for e in eager_edges)
         identity_edges = _pointwise_identity_edges(ctx.ops)
 
-        # A connected pointwise expression may have sibling branches. If every
-        # intermediate is consumed at its own output index, one lane can evaluate
-        # both branches before their join, irrespective of Python evaluation order.
+        # Same-index branches can meet in the output lane of a pointwise kernel
+        # or in the owning lane of a single accumulator fragment. Identity edges
+        # also require that a matrix producer has no intermediate inputs here.
         primitive_for = {s.stage_id: s.primitive_ids[0] for s in eager_stages if len(s.primitive_ids) == 1}
+        matrices = [s for s in eager_stages if s.kind == StageKind.MMA_LOOP]
+        pointwise = [s for s, op in zip(eager_stages, ctx.ops) if op.op_type == "pointwise"]
         lane_local_expression = (
-            len(final_outputs) == 1 and all(op.op_type == "pointwise" for op in ctx.ops)
-            and all(s.active_axes == eager_stages[-1].active_axes for s in eager_stages)
+            len(final_outputs) == 1 and len(matrices) <= 1
+            and len(pointwise) + len(matrices) == len(eager_stages)
+            and all(s.active_axes == eager_stages[-1].active_axes for s in pointwise)
             and all(s.stage_id in src_fanout for s in eager_stages[:-1])
+            and all(a.access_mode == "read" for s in eager_stages[:-1] for a in s.accesses)
             and all((primitive_for.get(e.src_stage_id), primitive_for.get(e.dst_stage_id)) in identity_edges
                     for e in eager_edges)
         )
+        # A root-input cast written before the matmul in Python may be evaluated
+        # by its accumulator consumer, alongside the other epilogue operations.
+        fusion_order = [*matrices, *pointwise] if lane_local_expression else eager_stages
         rounded_producers = set()
-        for index, st in enumerate(eager_stages):
+        for index, st in enumerate(fusion_order):
             # The consumer edge still names the last original producer even
             # after that producer has been merged into a longer pointwise chain.
-            predecessor = eager_stages[index - 1].stage_id if index else None
+            predecessor = fusion_order[index - 1].stage_id if index else None
             if (
                 fused_stages
                 and st.kind == StageKind.SIMT_LOOP
@@ -917,7 +1009,7 @@ def _build_general_dags(
                 and st.active_axes == fused_stages[-1].active_axes
                 and (lane_local_expression or (
                     (predecessor, st.stage_id) in internal_edges_between
-                    and (eager_stages[index - 1].primitive_ids[0], st.primitive_ids[0]) in identity_edges
+                    and (fusion_order[index - 1].primitive_ids[0], st.primitive_ids[0]) in identity_edges
                     and src_fanout[predecessor] == 1))
                 and not any(a.access_mode == "write" for a in fused_stages[-1].accesses)
             ):
@@ -993,7 +1085,7 @@ def _build_general_dags(
             prefix = f"e_{e.src_stage_id}_to_{e.dst_stage_id}_"
             value_name = e.edge_id.removeprefix(prefix)
             multi_output = len(ctx.ops[original_ids[e.src_stage_id]].outputs) > 1
-            ek = (ns, nd, e.indexed_axes, value_name if multi_output else None)
+            ek = (ns, nd, e.indexed_axes, value_name if multi_output or e.edge_id in segment_views else None)
             if ek in seen_edge_keys:
                 continue
             seen_edge_keys.add(ek)
@@ -1012,6 +1104,14 @@ def _build_general_dags(
                 # The extra candidate-key read in this lowering addresses the producer's global buffer.
                 allowed = (ResidencePolicy.MATERIALIZE_GLOBAL,)
             elif accumulator_epilogue:
+                allowed = (ResidencePolicy.REGISTER_RETAIN, ResidencePolicy.SMEM_TILE,
+                           ResidencePolicy.MATERIALIZE_GLOBAL)
+            elif (src_st.kind == StageKind.SIMT_LOOP and dst_st.kind == StageKind.REDUCTION_LOOP
+                  and len(src_st.active_axes) == 1 and e.indexed_axes == dst_st.reduction_axes
+                  and e.producer_layout is not None and e.producer_layout == e.consumer_layout
+                  and e.producer_layout[1] == (1,) and src_fanout[e.src_stage_id] == 1
+                  and all(a.access_mode == "read" for a in src_st.accesses)):
+                # Each row CTA can load the column operand and cast it in its consuming lane.
                 allowed = (ResidencePolicy.REGISTER_RETAIN, ResidencePolicy.SMEM_TILE,
                            ResidencePolicy.MATERIALIZE_GLOBAL)
             elif {src_st.kind, dst_st.kind} & {StageKind.COLLECTIVE_COMM, StageKind.PREFIX_SCAN, StageKind.DMA_COPY, StageKind.P2P_RDMA}:
@@ -1040,6 +1140,11 @@ def _build_general_dags(
                 # Shared storage can exchange values between lanes. A shared batch
                 # axis alone does not put a transposed accumulator in the same lane.
                 allowed = tuple(policy for policy in allowed if policy != ResidencePolicy.REGISTER_RETAIN)
+            if e.edge_id in remapped_elements:
+                # The generic lane mapping does not move registers between a
+                # shifted source slice and the destination segment in a cat.
+                allowed = tuple(policy for policy in allowed if policy != ResidencePolicy.REGISTER_RETAIN
+                                and not (policy == ResidencePolicy.REREAD_SOURCE and src_st.reduction_axes))
             if e.edge_id in materialized_edge_stores:
                 materialized_edge_stores[edge_name] = materialized_edge_stores[e.edge_id]
             fused_edges.append(
@@ -1139,11 +1244,25 @@ def _build_general_dags(
             AxisSpec("D", d_head, AxisRole.PARALLEL, (d_head,)),
         ]
         attn_op_set = {qk_idx, sm_idx, pv_idx, *mid_indices}
+        # Online attention addresses a repeated head as head // repeats. An
+        # explicit repeat feeding only this K or V operand needs no prologue.
+        head_expansions = set()
+        for tensor, transposed in ((kt_t, True), (v_t, False)):
+            if tensor.producer_op_id is None or tensor.ndim < 3:
+                continue
+            producer = ctx.ops[tensor.producer_op_id]
+            if producer.op_type != "repeat_interleave" or producer.attrs["dim"] != tensor.ndim - 3:
+                continue
+            expanded = producer.outputs[0]
+            view = expanded.transpose(-2, -1) if transposed else expanded
+            if (tensor.shape, tensor.strides, tensor.offset_bytes) == (view.shape, view.strides, view.offset_bytes):
+                head_expansions.add(producer.op_id)
         pre_ops = [
             op
             for idx, op in enumerate(ctx.ops)
             if idx < qk_idx
             and idx not in attn_op_set
+            and idx not in head_expansions
             and not (op.attrs.get("sub_op") == "contiguous" and len(op.inputs) == 1 and op.inputs[0].root_name == v_root_nm)
         ]
         post_ops = [op for idx, op in enumerate(ctx.ops) if idx > pv_idx and idx not in attn_op_set]

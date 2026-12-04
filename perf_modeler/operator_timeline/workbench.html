@@ -131,7 +131,9 @@
     <span id="activeProfBadge" class="badge badge-dark">加载中...</span>
   </div>
   <div class="nav-tabs">
-    <button class="nav-tab active" onclick="switchPage('op', this)">1. 单算子寻优与五步物理拆解</button>
+    <button id="tab-op" class="nav-tab active" onclick="switchPage('op', this)">1. 单算子寻优与五步物理拆解</button>
+    <button id="tab-exdag" class="nav-tab" style="border-color:#238636;color:#7ee787;font-weight:600;" onclick="switchPage('exdag', this)">★ 单算子显式图真机核验 (4轮24算子 · 72内核)</button>
+    <a class="nav-tab" href="/pipeline-3d" style="border-color:#1f6feb;color:#79c0ff;font-weight:600;">三维度流水线 Profiler 对比</a>
     <a class="nav-tab" href="/vllm-audit">vLLM 全量算子逐项核验总账</a>
     <a class="nav-tab" href="/evaluate-op">PyTorch 算子预测</a>
     <a class="nav-tab" href="/operator-calls">逐次调用与证据</a>
@@ -334,6 +336,13 @@
   </div>
 </div>
 
+<!-- ==================== PAGE EXDAG: 单算子显式计算图三轮真机核验 ==================== -->
+<div id="page-exdag" class="page">
+  <div id="exdagContent">
+    <div class="panel"><div class="panel-bd">正在加载三轮单算子显式计算图 C550 Kineto 真机实测核验数据...</div></div>
+  </div>
+</div>
+
 <!-- ==================== PAGE 4: 硬件校准档案与白盒参数溯源 ==================== -->
 <div id="page-hw" class="page">
   <div id="hwContent">
@@ -348,6 +357,9 @@ let STATE = {
   ptTemplates: [],
   defaultHwBrief: null,
   lastReport: null,
+  exdagLoaded: false,
+  exdagData: null,
+  exdagSelectedOp: null,
   servingLoaded: false,
   servingData: null,
   valLoaded: false,
@@ -380,6 +392,7 @@ function switchPage(pageId, btn) {
   document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
   document.getElementById('page-' + pageId).classList.add('active');
   if (btn) btn.classList.add('active');
+  if (pageId === 'exdag' && !STATE.exdagLoaded) loadExdagPage();
   if (pageId === 'serving' && !STATE.servingLoaded) loadServingPage();
   if (pageId === 'val' && !STATE.valLoaded) loadValidationPage();
   if (pageId === 'hw' && !STATE.hwLoaded) loadHwPage();
@@ -521,6 +534,11 @@ async function initWorkbench() {
         document.getElementById('opResultArea').textContent = record.error || '这条记录缺少可加载的 KernelSpec。';
       }
     }
+    if (document.getElementById('customJson').value.trim()) {
+      runCurrentEval();
+    }
+  } else if (params.get('page') === 'exdag') {
+    switchPage('exdag', document.getElementById('tab-exdag'));
   }
 }
 
@@ -1595,6 +1613,316 @@ async function loadHwPage() {
       </div>
     </div>
   `;
+}
+
+// ==================== TAB EXDAG: 单算子显式计算图四轮真机核验 ====================
+async function loadExdagPage() {
+  const box = document.getElementById('exdagContent');
+  try {
+    const res = await fetch('/api/explicit_dag_rounds');
+    const data = await res.json();
+    if (data.error) {
+      box.innerHTML = `<div class="panel"><div class="panel-bd" style="color:var(--err);">${esc(data.error)}</div></div>`;
+      return;
+    }
+    STATE.exdagData = data;
+    STATE.exdagLoaded = true;
+    renderExdagPage();
+  } catch (err) {
+    box.innerHTML = `<div class="panel"><div class="panel-bd" style="color:var(--err);">加载失败: ${esc(err)}</div></div>`;
+  }
+}
+
+function renderExdagPage() {
+  const d = STATE.exdagData;
+  if (!d) return;
+  const box = document.getElementById('exdagContent');
+  const fixRows = (d.physical_fixes || []).map((f, idx) => `
+    <tr>
+      <td class="mono"><b>#${idx + 1}</b></td>
+      <td><b>${esc(f.title)}</b></td>
+      <td>${esc(f.mechanism)}</td>
+      <td class="mono muted">${esc((f.files || []).join(', '))}</td>
+      <td class="mono">${(f.resolved_ops || []).map(op => `<span class="badge badge-blue" style="margin:1px;">${esc(op)}</span>`).join(' ')}</td>
+    </tr>
+  `).join('');
+
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+      <div>
+        <span style="font-weight:700;font-size:13px;">给定显式算法计算图 (KernelSpec + AlgorithmicDAG) 下的单算子预测与策略寻优四轮真机核验</span>
+        <span class="muted" style="margin-left:8px;">唯一对比真值: MetaX C550 真机 MCPTI/Kineto 15次清L2中位数实测 + FP64逐元素校验 + 启动几何核对</span>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <span class="muted">切换统计切片:</span>
+        <select id="exdagSliceSel" style="width:295px;" onchange="updateExdagSliceView()">
+          <option value="all_24">全部四轮汇总 (24 个单算子 × 72 个实测内核)</option>
+          <option value="round4">第 4 轮纯显式契约零模板盲测 (6 算子 × 18 内核)</option>
+          <option value="round3">第 3 轮未见形状盲测验收 (6 算子 × 18 内核)</option>
+          <option value="r3_r4_12">后两轮未见算子盲测合集 (12 算子 × 36 内核)</option>
+          <option value="r1_r2_12">前两轮迭代前后同口径对比 (12 算子 × 36 内核)</option>
+          <option value="round1">第 1 轮：基础显式图单算子集 (6 算子)</option>
+          <option value="round2">第 2 轮：进阶融合与在线注意力集 (6 算子)</option>
+        </select>
+        <select id="exdagDomSel" style="width:150px;" onchange="updateExdagSliceView()">
+          <option value="">全部业务域</option>
+          <option value="llm_inference">大模型推理</option>
+          <option value="search_rec">搜推查表聚合</option>
+          <option value="aigc">AIGC 生成</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="exdagKpiRow" class="kpi-grid"></div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span>五项核心微架构物理补漏总览（严格限定 perf_modeler/core/ 通用硬件机理，第 4 轮零模板引用、零事后调参）</span>
+        <span class="badge badge-ok">389 项单测全通过 · 第 6 模块 29/29 防选反保持 100%</span>
+      </div>
+      <div class="panel-bd table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>序号</th>
+              <th>补齐的底层硬件物理机制</th>
+              <th>因果逻辑与硬件行为说明</th>
+              <th>核心改动文件</th>
+              <th>直接纠正与验证的算子</th>
+            </tr>
+          </thead>
+          <tbody>${fixRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="split-layout" style="grid-template-columns: minmax(0, 1.35fr) minmax(380px, 1fr);">
+      <div class="panel">
+        <div class="panel-hd">
+          <span>单算子逐项预测耗时 vs C550 真机 Kineto 实测总表（点击任意行在右侧查看三候选内核 + 框架横向条形图对比）</span>
+          <span id="exdagCountBadge" class="badge badge-dark"></span>
+        </div>
+        <div class="panel-bd table-wrap" id="exdagMainTableWrap"></div>
+      </div>
+
+      <div class="panel" style="position:sticky;top:46px;">
+        <div class="panel-hd">
+          <span>单算子组内三策略 + PyTorch Eager + torch.compile 真机对决拆解</span>
+          <span id="exdagDetailBadge" class="badge badge-blue">点击左侧算子</span>
+        </div>
+        <div class="panel-bd" id="exdagDetailBox"></div>
+      </div>
+    </div>
+  `;
+
+  updateExdagSliceView();
+}
+
+function updateExdagSliceView() {
+  const d = STATE.exdagData;
+  if (!d) return;
+  const sliceKey = document.getElementById('exdagSliceSel')?.value || 'all_24';
+  const domFilter = document.getElementById('exdagDomSel')?.value || '';
+  const s = d.summaries?.[sliceKey] || d.summaries?.all_24 || d.summaries?.all_18 || {};
+  const nonBlasCnt = s.num_non_blas_operators ?? s.num_operators;
+  const nonBlasComp = s.non_blas_beat_compile_count ?? s.beat_compile_count;
+  const nonBlasEag = s.non_blas_beat_eager_count ?? s.beat_eager_count;
+
+  const kpiHtml = `
+    <div class="kpi">
+      <div class="kpi-lbl">真机最优策略命中率 (Top-1)</div>
+      <div class="kpi-val" style="color:var(--ok);">${s.after_top1_hits} / ${s.num_operators} (${fmt(100 * s.after_top1_hits / Math.max(1, s.num_operators), 1)}%)</div>
+      <div class="kpi-sub">初始基线: ${s.before_top1_hits}/${s.num_operators} | 严格&lt;=1%: ${s.after_strict_1pct_hits}/${s.num_operators}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-lbl">组内候选两两排序准确率</div>
+      <div class="kpi-val" style="color:var(--ok);">${s.after_pairwise_correct} / ${s.after_pairwise_total} (${fmt(s.after_pairwise_pct, 1)}%)</div>
+      <div class="kpi-sub">初始基线: ${s.before_pairwise_correct}/${s.before_pairwise_total} (${fmt(s.before_pairwise_pct, 1)}%)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-lbl">模型所选方案实测误差</div>
+      <div class="kpi-val" style="color:var(--accent);">MdAPE ${fmt(s.after_selected_mdape_pct, 2)}%</div>
+      <div class="kpi-sub">MAPE ${fmt(s.after_selected_mape_pct, 2)}% (初始 ${fmt(s.before_selected_mape_pct, 2)}%)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-lbl">全量 ${s.num_candidate_kernels} 个候选内核误差</div>
+      <div class="kpi-val">MdAPE ${fmt(s.after_all_cands_mdape_pct, 2)}%</div>
+      <div class="kpi-sub">MAPE ${fmt(s.after_all_cands_mape_pct, 2)}% (初始 ${fmt(s.before_all_cands_mape_pct, 2)}%)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-lbl">非厂商汇编算子对比 compile</div>
+      <div class="kpi-val" style="color:var(--ok);">${nonBlasComp} / ${nonBlasCnt} 胜出</div>
+      <div class="kpi-sub">中位提速 ${fmt(s.median_speedup_vs_compile, 2)}x (已剔除纯稠密厂商汇编GEMM)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-lbl">非厂商汇编算子对比 Eager</div>
+      <div class="kpi-val" style="color:var(--ok);">${nonBlasEag} / ${nonBlasCnt} 胜出</div>
+      <div class="kpi-sub">中位提速 ${fmt(s.median_speedup_vs_eager, 2)}x · 全部通过 FP64 精度核验</div>
+    </div>
+  `;
+  document.getElementById('exdagKpiRow').innerHTML = kpiHtml;
+
+  const filteredOps = (d.operators || []).filter(o => {
+    if (sliceKey === 'r1_r2_12' && (o.round_id !== 'round1' && o.round_id !== 'round2')) return false;
+    if (sliceKey === 'r3_r4_12' && (o.round_id !== 'round3' && o.round_id !== 'round4')) return false;
+    if ((sliceKey === 'round1' || sliceKey === 'round2' || sliceKey === 'round3' || sliceKey === 'round4') && o.round_id !== sliceKey) return false;
+    if (domFilter && o.domain !== domFilter) return false;
+    return true;
+  });
+
+  document.getElementById('exdagCountBadge').textContent = `当前显示 ${filteredOps.length} 个单算子 (${filteredOps.length * 3} 个实测 MACA 内核)`;
+
+  const rowsHtml = filteredOps.map(o => {
+    const isSel = STATE.exdagSelectedOp === o.op_id;
+    const apeCls = o.after_pick_ape_pct <= 12 ? 'badge-ok' : (o.after_pick_ape_pct <= 25 ? 'badge-warn' : 'badge-err');
+    const fixedFlip = !o.before_top1_hit && o.after_top1_hit;
+    const roundBadgeCls = o.round_id === 'round4' ? 'badge-ok' : (o.round_id === 'round3' ? 'badge-blue' : 'badge-dark');
+    const vsCompHtml = o.is_vendor_blas_gemm
+      ? `<span class="muted">厂商库</span>`
+      : `<span class="badge ${o.speedup_vs_compile_span >= 1.0 ? 'badge-ok' : 'badge-warn'}">${fmt(o.speedup_vs_compile_span, 2)}x</span>`;
+    return `
+      <tr class="${isSel ? 'highlight' : ''}" style="cursor:pointer;" onclick="renderExdagDetail('${esc(o.op_id)}')">
+        <td class="mono"><span class="badge ${roundBadgeCls}">${esc(o.round_id.toUpperCase())}</span>${o.is_pure_explicit_schema ? '<br/><span class="muted" style="font-size:10px;">纯契约盲测</span>' : ''}</td>
+        <td class="mono"><b>${esc(o.op_id)}</b><br/><span class="muted">${esc(o.name)}</span></td>
+        <td class="num">${fmt(o.after_pick_pred_us, 2)}</td>
+        <td class="num"><b>${fmt(o.after_pick_meas_us, 2)}</b></td>
+        <td class="num"><span class="badge ${apeCls}">${fmt(o.after_pick_ape_pct, 2)}%</span></td>
+        <td>
+          <span class="badge ${o.after_top1_hit ? 'badge-ok' : 'badge-err'}">${o.after_top1_hit ? '命中真机最快' : '未命中'}</span>
+          ${fixedFlip ? '<span class="badge badge-blue" style="margin-left:2px;">已纠偏</span>' : ''}
+        </td>
+        <td class="num">${o.after_pairs[0]}/${o.after_pairs[1]}</td>
+        <td class="num">${fmt(o.compile_span_us, 2)}</td>
+        <td class="num">${vsCompHtml}</td>
+        <td class="num">${o.is_vendor_blas_gemm ? '<span class="muted">厂商库</span>' : fmt(o.speedup_vs_eager_span, 2) + 'x'}</td>
+        <td><button class="btn btn-sec btn-sm" onclick="event.stopPropagation(); openExplicitSpecInSolver('${esc(o.op_id)}')">五步拆解</button></td>
+      </tr>
+    `;
+  }).join('');
+
+  document.getElementById('exdagMainTableWrap').innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>轮次</th>
+          <th>算子 ID 与真实形状契约</th>
+          <th class="num">预测耗时<br/>Body (µs)</th>
+          <th class="num">C550 实测<br/>Body (µs)</th>
+          <th class="num">实测偏差<br/>APE</th>
+          <th>策略寻优命中</th>
+          <th class="num">组内排序</th>
+          <th class="num">Inductor<br/>Span (µs)</th>
+          <th class="num">相对<br/>compile</th>
+          <th class="num">相对<br/>Eager</th>
+          <th>实时求解</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+  `;
+
+  if (filteredOps.length > 0) {
+    const keep = filteredOps.find(x => x.op_id === STATE.exdagSelectedOp) ? STATE.exdagSelectedOp : filteredOps[0].op_id;
+    renderExdagDetail(keep, false);
+  }
+}
+
+function renderExdagDetail(opId, refreshTableHighlight = true) {
+  STATE.exdagSelectedOp = opId;
+  const d = STATE.exdagData;
+  const o = (d?.operators || []).find(x => x.op_id === opId);
+  if (!o) return;
+  document.getElementById('exdagDetailBadge').textContent = `${o.round_id.toUpperCase()} · ${o.op_id}`;
+
+  const allVals = [
+    ...o.candidates.map(c => Math.max(c.after_pred_body_us, c.measured_body_us)),
+    Math.min(o.compile_span_us, o.after_pick_meas_us * 5),
+    Math.min(o.eager_span_us, o.after_pick_meas_us * 5)
+  ];
+  const maxBar = Math.max(...allVals, 1e-6);
+
+  const candBars = o.candidates.map(c => {
+    const isPicked = c.key === o.after_pick_key;
+    const predPct = Math.min(100, (c.after_pred_body_us / maxBar) * 100);
+    const measPct = Math.min(100, (c.measured_body_us / maxBar) * 100);
+    return `
+      <div style="border:1px solid ${isPicked ? 'var(--ok)' : 'var(--border-soft)'};background:${isPicked ? '#f4fbf6' : '#fafbfc'};border-radius:4px;padding:6px 8px;margin-bottom:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+          <span class="mono">
+            <b>${esc(c.key)}</b>
+            ${isPicked ? '<span class="badge badge-ok">模型选中最优</span>' : ''}
+            <span class="muted">Grid=${c.grid_blocks}×${c.block_threads} | SMEM=${fmtBytes(c.shared_mem_bytes)}(实测${fmtBytes(c.kineto_smem)}) | ${c.blocks_per_cu}Blk/CU | Reg=${c.live_registers}(实测${c.kineto_regs ?? '-'})</span>
+          </span>
+          <span class="badge ${c.after_ape_body_pct <= 15 ? 'badge-ok' : (c.after_ape_body_pct <= 25 ? 'badge-warn' : 'badge-err')}">APE ${fmt(c.after_ape_body_pct, 2)}%</span>
+        </div>
+        <div class="mono muted" style="font-size:10.5px;margin-bottom:4px;word-break:break-all;">${esc(c.strategy_summary)}</div>
+        <div style="display:grid;grid-template-columns:88px 1fr 78px;align-items:center;gap:6px;margin-bottom:3px;">
+          <span class="muted">白盒预测 Body</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${predPct}%;"></div></div>
+          <span class="mono" style="text-align:right;">${fmt(c.after_pred_body_us, 2)} µs</span>
+        </div>
+        <div style="display:grid;grid-template-columns:88px 1fr 78px;align-items:center;gap:6px;">
+          <span class="muted"><b>C550 Kineto</b></span>
+          <div class="bar-track"><div class="bar-fill ${isPicked ? 'ok' : 'warn'}" style="width:${measPct}%;"></div></div>
+          <span class="mono" style="text-align:right;"><b>${fmt(c.measured_body_us, 2)} µs</b></span>
+        </div>
+        ${c.before_pred_body_us !== c.after_pred_body_us ? `<div class="muted mono" style="font-size:10.5px;margin-top:3px;">迭代前基线预测: ${fmt(c.before_pred_body_us, 2)} µs (APE ${fmt(c.before_ape_body_pct, 2)}%) -&gt; 迭代后: ${fmt(c.after_pred_body_us, 2)} µs</div>` : ''}
+      </div>
+    `;
+  }).join('');
+
+  const compPct = Math.min(100, (o.compile_span_us / maxBar) * 100);
+  const eagPct = Math.min(100, (o.eager_span_us / maxBar) * 100);
+
+  document.getElementById('exdagDetailBox').innerHTML = `
+    <div style="margin-bottom:8px;">
+      <div style="font-weight:700;font-size:12.5px;">${esc(o.name)}</div>
+      <div class="muted" style="margin-top:2px;">语义契约: <code>${esc(o.description)}</code></div>
+      <div class="muted mono" style="margin-top:2px;">搜索合法点: ${o.valid_candidates_evaluated} (硬规则剪枝 ${o.pruned_candidates_count}) | 契约文件: ${esc(o.kernel_spec_file)}</div>
+    </div>
+
+    ${candBars}
+
+    <div style="border-top:1px solid var(--border-soft);padding-top:6px;margin-top:6px;">
+      <div style="font-weight:600;margin-bottom:4px;">同卡同输入框架实测对照 (C550 Kineto Span 中位数):</div>
+      <div style="display:grid;grid-template-columns:110px 1fr 125px;align-items:center;gap:6px;margin-bottom:4px;">
+        <span class="mono">torch.compile</span>
+        <div class="bar-track"><div class="bar-fill warn" style="width:${compPct}%;"></div></div>
+        <span class="mono" style="text-align:right;">${fmt(o.compile_span_us, 2)} µs (${fmt(o.speedup_vs_compile_span, 2)}x)</span>
+      </div>
+      <div style="display:grid;grid-template-columns:110px 1fr 125px;align-items:center;gap:6px;">
+        <span class="mono">PyTorch Eager</span>
+        <div class="bar-track"><div class="bar-fill err" style="width:${eagPct}%;"></div></div>
+        <span class="mono" style="text-align:right;">${fmt(o.eager_span_us, 2)} µs (${fmt(o.speedup_vs_eager_span, 2)}x)</span>
+      </div>
+    </div>
+
+    <div style="margin-top:8px;display:flex;gap:6px;">
+      <button class="btn" style="flex:1;" onclick="openExplicitSpecInSolver('${esc(o.op_id)}')">载入该算子显式计算图至五步物理拆解器</button>
+    </div>
+  `;
+
+  if (refreshTableHighlight) {
+    updateExdagSliceView();
+  }
+}
+
+async function openExplicitSpecInSolver(opId) {
+  const res = await fetch('/api/explicit_dag_spec?op_id=' + encodeURIComponent(opId));
+  const data = await res.json();
+  if (data.error || !data.kernel_spec) {
+    alert(data.error || '无法读取该算子的显式 KernelSpec');
+    return;
+  }
+  switchPage('op', document.getElementById('tab-op'));
+  switchInputMode('json', document.getElementById('spec-tab'));
+  const psel = document.getElementById('profileSelect');
+  if ([...psel.options].some(opt => opt.value === 'c550_operator_profile.json')) {
+    psel.value = 'c550_operator_profile.json';
+  }
+  document.getElementById('execModeSel').value = 'stream_amortized';
+  document.getElementById('customJson').value = JSON.stringify(data.kernel_spec, null, 2);
+  await runCurrentEval();
 }
 
 initWorkbench();

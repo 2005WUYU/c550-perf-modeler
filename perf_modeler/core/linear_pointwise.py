@@ -213,13 +213,38 @@ def pointwise_memory_issue(spec, dag, strategy, occ, profile, traffic):
         vector_bw = bandwidth(size*v, mem.hbm_peak_bw_1r1w_vec4_gbs)
         transfer += buffer_bytes / 1000 * ((1-vec_frac) / scalar_bw + vec_frac / vector_bw)
 
+    # Independent input buffers share the chip's read bandwidth. A copy
+    # benchmark measures total read + write bytes; the profile's directional
+    # peak rates describe one direction each. Apply them to 16-byte packets.
+    # A true scalar, a partial pack, or a different-width operand contributes
+    # no bytes to the calibrated vec4 direction. These services can overlap.
+    def vec4_hbm_bytes(operands, direction_bytes):
+        logical_bytes = sum(t.logical_bytes for t in operands)
+        packed_bytes = sum(counts[t.name][3] * t.dtype.bytes_exact for t in operands
+                           if t.name in counts and v * t.dtype.bytes_exact == 16)
+        # Only aggregate HBM traffic is known. Cached bytes may all belong to
+        # wide packets. Charge only the intersection guaranteed to reach HBM.
+        other_bytes = logical_bytes - packed_bytes
+        return min(packed_bytes, max(0.0, direction_bytes - other_bytes))
+
+    read16 = vec4_hbm_bytes([*dense, *scalars], traffic.hbm_read_bytes)
+    write16 = vec4_hbm_bytes([output], traffic.hbm_write_bytes)
+    read_floor = read16 / (1000 * mem.hbm_peak_bw_read_only_vec4_gbs)
+    write_floor = write16 / (1000 * mem.hbm_peak_bw_write_only_gbs)
+    direction_service = {"read_bytes": read16, "write_bytes": write16,
+                         "read_peak_gbs": mem.hbm_peak_bw_read_only_vec4_gbs,
+                         "write_peak_gbs": mem.hbm_peak_bw_write_only_gbs,
+                         "read_us": read_floor, "write_us": write_floor,
+                         "mixed_width_transfer_us": transfer}
+
     vector_loads = sum(loads.values())
     uniform_loads = sum(uniform.values())
     return {"mapping":mode, "full_pack_lowering": "compile_time_unrolled" if mode == "linear" else None, "vector_elements":v, "dense_input_buffers":len(dense),"scalar_inputs":len(scalars),
             "logical_elements":logical, "elements_on_full_vector_path":vector_elems,
             **({"operand_row_pitches":pitches, "full_vector_elements_by_operand":{k:c[3] for k,c in counts.items()}}
                if pitches else {}),
-            "active_lane_groups":active_lanes, "width_weighted_transfer_us":transfer, "wave_loads_by_lane_bytes":{k:n for k,n in loads.items() if n},
+            "active_lane_groups":active_lanes, "width_weighted_transfer_us":max(transfer, read_floor, write_floor),
+            "vec4_directional_service":direction_service, "wave_loads_by_lane_bytes":{k:n for k,n in loads.items() if n},
             "wave_stores_by_lane_bytes":{k:n for k,n in stores.items() if n}, "wave_load_requests":vector_loads,
             "uniform_read_operands":[t.name for t in scalars], "uniform_read_wave_uses":uniform_loads,
             "uniform_read_wave_uses_by_element_bytes":dict(uniform),

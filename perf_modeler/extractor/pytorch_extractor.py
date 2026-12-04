@@ -271,11 +271,12 @@ def extract_kernel_spec(
     if masked_write is not None:
         dags.append(masked_write)
 
-    epilogue, resident = row_epilogue_candidate(ctx.ops, final_outputs, all_contracts)
+    epilogue, resident = row_epilogue_candidate(ctx.ops, final_outputs, all_contracts, dags[0] if dags else None)
     if resident is not None:
         dags.append(resident)
 
-    topk_meta, topk_dag = row_topk_candidate(ctx.ops, final_outputs, all_contracts, ctx.input_storage_ids, ctx.root_tensors)
+    topk_meta, topk_dag = row_topk_candidate(ctx.ops, final_outputs, all_contracts, ctx.input_storage_ids,
+                                            ctx.root_tensors, wave_size)
     if topk_dag is not None:
         dags.append(topk_dag)
 
@@ -350,10 +351,16 @@ def extract_kernel_spec(
                                    if "binary_iterator" in op.attrs},
               "primitive_contracts": [
                   {"id": op.op_id, "op": op.attrs.get("sub_op", op.attrs.get("red_kind", op.op_type)),
+                   **({"row_input": {"dtype": op.inputs[0].dtype.value,
+                                     "unit_stride": bool(op.inputs[0].strides and op.inputs[0].strides[-1] == 1),
+                                     "affine_weight": op.attrs.get("affine_weight", False),
+                                     "affine_bias": op.attrs.get("affine_bias", False)}}
+                      if op.op_type in {"reduction", "softmax", "rms_norm", "layer_norm"} else {}),
                    **({"collective": dict(op.attrs)} if op.op_type == "collective" else {}),
                    **({"sdpa": dict(op.attrs)} if op.op_type == "sdpa" else {}),
                    **({"cumsum": dict(op.attrs)} if op.op_type == "cumsum" else {}),
                    **({"topk": dict(op.attrs)} if op.op_type == "topk" else {}),
+                   **({op.op_type: dict(op.attrs)} if op.op_type in ("repeat_interleave", "cat") else {}),
                    **({"grouped_mm":op.attrs["grouped_mm"]} if "grouped_mm" in op.attrs else {}),
                    **({"writes_input": op.inputs[0].root_name, "dim": op.attrs["dim"]} if op.op_type == "index_copy" else {}),
                    **({"row_lookup_dim": op.attrs["dim"]} if op.op_type == "gather" and

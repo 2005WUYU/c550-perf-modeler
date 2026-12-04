@@ -234,6 +234,61 @@ def pointwise_issue(axes: List[AxisSpec], strategy: StrategyPoint, wave_size: in
     return PointwiseIssue(groups, issued, min(max(sizes), strategy.block_threads))
 
 
+def fused_row_owner(dag, stage, strategy):
+    """Find the reduction CTA that produces or consumes this pointwise stage at identical indices."""
+    if stage.kind != StageKind.SIMT_LOOP or stage.reduction_axes or strategy.split_k != 1:
+        return None
+    local_ids = {s.stage_id for s in dag.stages}
+    incident = [e for e in dag.edges if stage.stage_id in (e.src_stage_id, e.dst_stage_id)
+                and e.src_stage_id != e.dst_stage_id and e.src_stage_id in local_ids and e.dst_stage_id in local_ids]
+    if len(incident) != 1:
+        return None
+    edge, = incident
+    policy = strategy.residence_dict().get(edge.edge_id, edge.allowed_residences[0])
+    if (policy not in {ResidencePolicy.REGISTER_RETAIN, ResidencePolicy.SMEM_TILE, ResidencePolicy.REREAD_SOURCE}
+            or edge.producer_layout is None or edge.producer_layout != edge.consumer_layout):
+        return None
+    is_input = edge.src_stage_id == stage.stage_id
+    other = edge.dst_stage_id if is_input else edge.src_stage_id
+    reducer = next((s for s in dag.stages if s.stage_id == other), None)
+    if not reducer or reducer.kind != StageKind.REDUCTION_LOOP or reducer.reduction_axes != reducer.active_axes[-1:]:
+        return None
+    axes = dag.axis_map()
+    shape = tuple(axes[a].extent for a in stage.active_axes)
+    if shape != tuple(edge.producer_layout[0]):
+        return None
+    outer, column = reducer.active_axes[:-1], reducer.active_axes[-1]
+    full_row = stage.active_axes[:-1] == outer and shape[-1:] == (axes[column].extent,)
+    row_scalar = stage.active_axes == outer
+    column_input = (is_input and edge.indexed_axes == (column,) and shape == (axes[column].extent,)
+                    and all(a.access_mode == "read" for a in stage.accesses))
+    if full_row or row_scalar or column_input:
+        return reducer
+
+
+def column_epilogue_owner(dag, stage, strategy):
+    """Project a packed reduction's surviving indices onto its fused output map."""
+    if stage.kind != StageKind.SIMT_LOOP or stage.reduction_axes or strategy.split_k != 1:
+        return None
+    incoming = [edge for edge in dag.edges if edge.dst_stage_id == stage.stage_id]
+    if len(incoming) != 1:
+        return None
+    edge, = incoming
+    policy = strategy.residence_dict().get(edge.edge_id)
+    if (policy not in (ResidencePolicy.REGISTER_RETAIN, ResidencePolicy.REREAD_SOURCE, ResidencePolicy.SMEM_TILE)
+            or edge.indexed_axes != stage.active_axes or not edge.consumer_layout
+            or edge.producer_layout != edge.consumer_layout or edge.consumer_layout[1][-1] != 1):
+        return None
+    owner = next((s for s in dag.stages if s.stage_id == edge.src_stage_id), None)
+    if (owner is None or owner.kind != StageKind.REDUCTION_LOOP or len(owner.reduction_axes or ()) != 1
+            or owner.reduction_axes == owner.active_axes[-1:]):
+        return None
+    axes = dag.axis_map()
+    shape = tuple(axes[a].extent for a in owner.active_axes if a not in owner.reduction_axes)
+    if shape == tuple(edge.producer_layout[0]) == tuple(axes[a].extent for a in stage.active_axes):
+        return owner
+
+
 def compute_stage_grid_blocks(
     dag: AlgorithmicDAG,
     stage: StageNode,
@@ -242,24 +297,10 @@ def compute_stage_grid_blocks(
 ) -> int:
     """根据子阶段真实并行收缩轴与独立核分块策略计算该阶段启动的 CTA 网格块数。"""
     par_axes, red_axes = resolve_stage_axes(dag, stage, strategy, force_unfused_stages)
-    # A row-local producer fused into a reduction runs in the CTA that
-    # consumes the row. The producer's inner tiles are loop iterations.
-    if stage.kind == StageKind.SIMT_LOOP and not force_unfused_stages:
-        outgoing = [e for e in dag.edges if e.src_stage_id == stage.stage_id and e.dst_stage_id != stage.stage_id]
-        if len(outgoing) == 1:
-            edge = outgoing[0]
-            residence = strategy.residence_dict().get(edge.edge_id, edge.allowed_residences[0])
-            consumer = next((s for s in dag.stages if s.stage_id == edge.dst_stage_id), None)
-            if (residence in {ResidencePolicy.REGISTER_RETAIN, ResidencePolicy.SMEM_TILE,
-                                  ResidencePolicy.REREAD_SOURCE} and consumer
-                    and consumer.kind == StageKind.REDUCTION_LOOP
-                    and edge.producer_layout is not None and edge.producer_layout == edge.consumer_layout):
-                outer, contracted = resolve_stage_axes(dag, consumer, strategy)
-                axes = dag.axis_map()
-                if (len(contracted) == 1 and stage.active_axes
-                        and tuple(stage.active_axes[:-1]) == tuple(a.name for a in outer)
-                        and axes[stage.active_axes[-1]].extent == contracted[0].extent):
-                    return compute_stage_grid_blocks(dag, consumer, strategy)
+    if not force_unfused_stages:
+        owner = fused_row_owner(dag, stage, strategy) or column_epilogue_owner(dag, stage, strategy)
+        if owner is not None:
+            return compute_stage_grid_blocks(dag, owner, strategy)
     stage_specific = any(owner == stage.stage_id for owner, _ in strategy.stage_tile_sizes)
     tiles = strategy.for_stage(stage.stage_id).tile_dict()
     if stage_specific or strategy.gather_rows_per_cta:
@@ -356,12 +397,17 @@ def resolve_atomic_contiguous_width(
     return 1
 
 
+def has_row_grid_pipeline(spec, dag):
+    matrix_row_pipeline = (sum(s.kind == StageKind.MMA_LOOP for s in dag.stages) > 1
+                           and any(s.kind == StageKind.REDUCTION_LOOP for s in dag.stages))
+    row = spec.tags.get("row_resident_epilogue")
+    # Repeated reductions over the same row keep their panel loops in one CTA.
+    return dag.dag_id == "fused_kernel" and ((row and row.get("reduction_passes", 1) == 1) or matrix_row_pipeline)
+
+
 def materialize_row_grid_changes(dag, strategy):
     """A segmented row program carries values across different CTA grids via device memory."""
     from dataclasses import replace
-    stage_ids = {s.stage_id for s in dag.stages}
-    if any(e.src_stage_id not in stage_ids or e.dst_stage_id not in stage_ids for e in dag.edges):
-        return strategy  # Local projections already name their external buffers.
     previous, launch = None, 0
     groups = {}
     for stage in dag.stages:
@@ -373,7 +419,8 @@ def materialize_row_grid_changes(dag, strategy):
     placements = strategy.residence_dict()
     changed = False
     for edge in dag.edges:
-        if groups[edge.src_stage_id] != groups[edge.dst_stage_id]:
+        if (edge.src_stage_id in groups and edge.dst_stage_id in groups
+                and groups[edge.src_stage_id] != groups[edge.dst_stage_id]):
             if placements[edge.edge_id] != ResidencePolicy.MATERIALIZE_GLOBAL:
                 placements[edge.edge_id] = ResidencePolicy.MATERIALIZE_GLOBAL
                 changed = True

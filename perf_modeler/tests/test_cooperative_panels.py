@@ -109,7 +109,9 @@ class CooperativePanelTest(unittest.TestCase):
         self.assertGreater(single["row_phase_service_us"], 0.)
         self.assertAlmostEqual(single["one_cta_us"], 5.)
         self.assertAlmostEqual(single["serial_producer_limit_us"], 2. + single["row_phase_service_us"])
-        self.assertAlmostEqual(double["one_cta_us"], 3.)
+        # Five two-panel groups take 0.4 us to fill the first producer bank
+        # followed by the five 0.6 us consumer intervals.
+        self.assertAlmostEqual(double["one_cta_us"], 3.4)
         old_issue_profile = dict(self.profile.compute.matrix_load_issue)
         old_issue_profile.pop("bsm_panel_line_service")
         old_profile = replace(self.profile, compute=replace(self.profile.compute, matrix_load_issue=old_issue_profile))

@@ -110,8 +110,7 @@ def _trace_output_group(
         w = seen_ops[pid]
         if op.op_type == "cat":
             op_counts["ialu_u32"] = op_counts.get("ialu_u32", 0.0) + 2.0 * w
-            continue
-        if op.op_type == "gather":
+        elif op.op_type == "gather":
             gather_hops = max(gather_hops, 1)
             table_t, idx_t = op.inputs[0], op.inputs[1]
             op_counts["ialu_u32"] = op_counts.get("ialu_u32", 0.0) + 4.0 * w
@@ -150,6 +149,7 @@ def _trace_output_group(
                 or (inp.name in gather_index_tensors)
             )
             contig = bool(inp.strides and inp.strides[-1] == 1) and not is_bcast
+            weight = w * inp.numel() / op.outputs[0].numel() if op.op_type == "cat" and op.outputs[0].numel() else w
             key = (inp.root_name, int(inp.offset_bytes), tuple(inp.shape), int(is_table))
             if key not in root_loads:
                 # For multi-output identical-shape groups (e.g. cos/sin), one load of table slice serves all
@@ -164,10 +164,10 @@ def _trace_output_group(
                         if is_table
                         else _root_slice_bytes(inp)
                     ),
-                    "weight": w,
+                    "weight": weight,
                 }
             else:
-                root_loads[key]["weight"] = max(root_loads[key]["weight"], w)
+                root_loads[key]["weight"] = max(root_loads[key]["weight"], weight)
 
     # Account for implicit widening / narrowing between BF16 inputs and FP32 arithmetic
     has_fp32_compute = any(op_counts.get(u, 0.0) > 0 for u in ("vfma_f32", "valu_f32", "sfu_exp2", "sfu_rcp", "sfu_tanh", "sfu_trig"))

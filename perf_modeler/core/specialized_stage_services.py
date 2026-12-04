@@ -1,5 +1,6 @@
 """特化单核服务分发与在线注意力面板耗时合成辅助模块（自 cost_estimator 拆分）。"""
 
+from math import prod
 from typing import Any, Dict, Optional, Set, Tuple
 
 from . import tiled_transpose
@@ -7,11 +8,12 @@ from .attention_work import (
     direct_mma_panel_issue,
     online_attention_detail,
     serial_paged_panel_service,
+    shared_panel_attention_service,
     simt_decode_service,
 )
 from .compute_model import resolve_compute_unit_name
 from .mapped_row_service import row_epilogue_service
-from .row_reduction import row_primitive, wave_row_service
+from .row_reduction import cta_row_reduction_service, row_primitive, wave_row_service
 from .row_topk_service import row_topk_service
 from .simt_contraction_service import simt_contraction_service
 from .topk_service import wave_selection
@@ -24,7 +26,7 @@ from ..schemas.kernel_schema import (
     TensorContract,
 )
 from ..schemas.profile_schema import HardwareProfile
-from ..schemas.types import ReductionPolicy, StageKind, WaitPolicy
+from ..schemas.types import DType, MovementEngine, PowerStateMode, ReductionPolicy, StageKind, WaitPolicy
 
 
 def apply_attention_stage_service(
@@ -46,7 +48,7 @@ def apply_attention_stage_service(
     """Apply online/paged attention SIMT and direct-MMA panel issue services."""
     paged = spec.tags.get("paged_kv", {})
     attn_detail = online_attention_detail(spec, st, dag.axis_map()) if comp_res.attention_issue else None
-    if not (comp_res.attention_issue and attn_detail and attn_detail.get("query_length") == 1 and len(st.active_axes) >= 3):
+    if not (comp_res.attention_issue and attn_detail and len(st.active_axes) >= 3):
         return core_body_us
 
     is_paged_stage = (
@@ -55,6 +57,18 @@ def apply_attention_stage_service(
     )
     stage_tiles = dict(strategy.tile_sizes)
     if not (st.active_axes[-1] in stage_tiles and st.active_axes[-2] in stage_tiles):
+        return core_body_us
+
+    if ("head_group_size" in attn_detail and comp_res.attention_issue["mode"] == "mma"
+            and strategy.movement_engine in {MovementEngine.BSM_DIRECT, MovementEngine.LDG_STS, MovementEngine.TMA_BULK}):
+        shared = shared_panel_attention_service(
+            profile, attn_detail, comp_res.attention_issue, st, strategy, st_occ, tmap,
+            resolve_compute_unit_name("mma_auto", strategy), clk_ghz,
+            sustained=spec.power_mode == PowerStateMode.THERMAL_SUSTAINED,
+        )
+        comp_res.attention_issue["shared_panel_attention_service"] = shared
+        return max(core_body_us, shared["service_us"] + t_spill_us)
+    if attn_detail["query_length"] != 1:
         return core_body_us
 
     key_tile = stage_tiles[st.active_axes[-1]]
@@ -120,6 +134,11 @@ def apply_attention_stage_service(
                     issue["streamed_bf16_fma_us"],
                 )
 
+    # A cooperative shared panel fetches contiguous KV vectors and supplies
+    # MMA operands from shared memory. Direct PV scalar LDGs belong only to
+    # the register-operand schedule.
+    if not is_paged_stage and strategy.movement_engine != MovementEngine.LSU_SCALAR_VEC:
+        return core_body_us
     direct = direct_mma_panel_issue(
         profile, attn_detail, comp_res.attention_issue, stage_tiles, st.active_axes, strategy, st_occ, clk_ghz
     )
@@ -128,7 +147,7 @@ def apply_attention_stage_service(
         comp_res.t_comp_net_us = max(comp_res.t_comp_net_us, direct["one_cta_qk_pv_service_us"])
         observation = (
             profile.native_activity_envelope(strategy.block_threads, st_occ.grid_blocks)
-            if is_new_kernel
+            if is_new_kernel and is_paged_stage
             else None
         )
         if observation is not None:
@@ -140,6 +159,14 @@ def apply_attention_stage_service(
         )
         core_body_us = max(core_body_us, mma_body)
         comp_res.attention_issue["direct_operand_issue"] = direct
+        if "head_group_size" in attn_detail:
+            register = shared_panel_attention_service(
+                profile, attn_detail, comp_res.attention_issue, st, strategy, st_occ, tmap,
+                resolve_compute_unit_name("mma_auto", strategy), clk_ghz,
+                sustained=spec.power_mode == PowerStateMode.THERMAL_SUSTAINED, direct_issue=direct,
+            )
+            comp_res.attention_issue["direct_score_panel_service"] = register
+            core_body_us = max(core_body_us, register["service_us"] + t_spill_us)
     return core_body_us
 
 
@@ -166,17 +193,31 @@ def apply_specialized_dag_service(
     core_body_us: float,
     inclusive_stage_bodies: Set[str],
     empty_grid_floor_fn: Any,
+    fused_row_primitive: Optional[dict],
+    row_owners: dict,
+    output_column_tile=None,
 ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[Dict[str, Any]], float, float]:
     """Dispatch specialized single-kernel service models before the generic primitive path.
 
     Returns ``(handled, wave_reduction, pointwise_requests, core_body_us, t_pipe_fill_us)``.
     """
     wave_reduction = None
-    if dag.dag_id in {"topk_pairwise_rank", "topk_pair_reduce"}:
-        tensor = next(tmap[a.tensor_name] for a in st.accesses if a.access_mode == "read")
-        extents = dag.axis_map()
-        tiles = {a: min(extents[a].extent, n) for a, n in strategy.tile_sizes}
-        wave_reduction = wave_selection(profile, st, spec, strategy, st_occ, tensor, tiles)
+    if (not framework_body and st.kind == StageKind.REDUCTION_LOOP and len(st.primitive_ids) == 1
+            and dag.dag_id != "row_resident_topk"):
+        wave_reduction = wave_selection(profile, st, spec, strategy, st_occ, dag=dag)
+        if wave_reduction:
+            comp_res.work_by_unit = wave_reduction["issued_lane_slots_by_unit"]
+            rates = wave_reduction["compute_service_by_unit_us"]
+            comp_res.dominant_unit = max(rates, key=rates.get)
+            if len(dag.stages) > 1:
+                # The launch owner receives its empty activity envelope once.
+                # Selection only owns its in-kernel service within this group.
+                mem_res.t_mem_net_us = max(mem_res.t_mem_net_us, wave_reduction["issue_service_us"])
+                comp_res.t_comp_net_us = max(comp_res.t_comp_net_us, wave_reduction["compute_service_us"])
+                service = max(mem_res.t_mem_net_us, comp_res.t_comp_net_us, wave_reduction["dependent_path_us"])
+                core_body_us = service + t_spill_us
+                wave_reduction.update(in_kernel_service_us=service, body_us=core_body_us)
+                return True, wave_reduction, pointwise_requests, core_body_us, t_pipe_fill_us
 
     if dag.dag_id == "row_resident_epilogue" and {"valu_f32", "shfl"} <= profile.compute.units.keys():
         wave_reduction = row_epilogue_service(spec.tags["row_resident_epilogue"], strategy, st_occ, profile)
@@ -193,6 +234,9 @@ def apply_specialized_dag_service(
 
     if dag.dag_id == "row_resident_topk" and {"valu_f32", "ialu_u32", "shfl"} <= profile.compute.units.keys():
         wave_reduction = row_topk_service(spec.tags["row_resident_topk"], strategy, st_occ, profile)
+        comp_res.work_by_unit = wave_reduction["issued_work_by_unit"]
+        comp_res.t_comp_net_us = wave_reduction["compute_service_us"]
+        mem_res.t_mem_net_us = wave_reduction["memory_service_us"]
         core_body_us = wave_reduction["body_us"] + t_spill_us
         return True, wave_reduction, pointwise_requests, core_body_us, t_pipe_fill_us
 
@@ -217,6 +261,42 @@ def apply_specialized_dag_service(
         ) + t_spill_us
         wave_reduction.update(body_us=core_body_us, empty_activity_observation=observation)
         return True, wave_reduction, pointwise_requests, core_body_us, t_pipe_fill_us
+
+    row_input = (fused_row_primitive or {}).get("row_input")
+    if (row_input and row_input["unit_stride"] and DType(row_input["dtype"]).is_floating and par_vol and red_vol
+            and strategy.reduction_policy == ReductionPolicy.WAVE_SHUFFLE and strategy.split_k == 1):
+        # The producer's physical load determines which values a lane carries through
+        # the collective. The intermediate can be FP32 even for packed BF16 loads.
+        shape = tuple(dag.axis_map()[a].extent for a in st.active_axes)
+        input_stages = {e.src_stage_id for e in dag.edges if e.dst_stage_id == st.stage_id}
+        source_widths = [tmap[a.tensor_name].dtype.bytes_exact for s in dag.stages
+                         if row_owners.get(s.stage_id) is st and s.stage_id in input_stages
+                         for a in s.accesses if a.access_mode == "read" and tmap[a.tensor_name].shape == shape]
+        tiles = strategy.tile_dict()
+        rows_per_cta = prod(min(tiles.get(a, 1), dag.axis_map()[a].extent) for a in st.active_axes[:-1])
+        row = cta_row_reduction_service(
+            profile, strategy, st_occ, primitive=fused_row_primitive["op"], rows=par_vol, columns=red_vol,
+            input_element_bytes=max(source_widths, default=DType(row_input["dtype"]).bytes_exact),
+            rows_per_cta=rows_per_cta, affine_weight=row_input["affine_weight"], affine_bias=row_input["affine_bias"],
+            sustained=spec.power_mode == PowerStateMode.THERMAL_SUSTAINED, output_column_tile=output_column_tile)
+        if row is not None:
+            comp_res.work_by_unit = row["issued_work_by_unit"]
+            comp_res.dominant_unit = max(row["issue_service_by_unit_us"], key=row["issue_service_by_unit_us"].get,
+                                         default=comp_res.dominant_unit)
+            comp_res.t_comp_net_us = max(row["compute_service_us"], row["dependent_path_us"])
+            traffic.smem_rw_bytes += row["shared_write_bytes"] + row["shared_lane_read_bytes"]
+            # A first operand loaded by this stage must arrive before the tree.
+            # A separate producer stage already carries its own memory service.
+            fetch_us = 0.0
+            if fused_row_primitive["input_producers"][0] is None:
+                if traffic.hbm_read_bytes:
+                    fetch_us = profile.memory.hbm_zero_load_latency_ns / 1000
+                elif traffic.l2_only_bytes:
+                    fetch_us = profile.memory.l2_hit_latency_ns / 1000
+            row["first_operand_latency_us"] = fetch_us
+            core_body_us = max(core_body_us, row["service_us"] + t_spill_us,
+                               fetch_us + row["dependent_path_us"] + t_spill_us)
+            return True, row, pointwise_requests, core_body_us, t_pipe_fill_us
 
     if strategy.reduction_policy == ReductionPolicy.WAVE_PER_ROW:
         tensor = next(tmap[a.tensor_name] for a in st.accesses if a.access_mode == "read")
