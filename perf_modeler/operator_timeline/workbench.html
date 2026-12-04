@@ -132,7 +132,7 @@
   </div>
   <div class="nav-tabs">
     <button id="tab-op" class="nav-tab active" onclick="switchPage('op', this)">1. 单算子寻优与五步物理拆解</button>
-    <button id="tab-exdag" class="nav-tab" style="border-color:#238636;color:#7ee787;font-weight:600;" onclick="switchPage('exdag', this)">★ 单算子显式图真机核验 (4轮24算子 · 72内核)</button>
+    <button id="tab-exdag" class="nav-tab" style="border-color:#238636;color:#7ee787;font-weight:600;" onclick="switchPage('exdag', this)">★ 单算子显式图真机核验 (6轮36算子 · 108内核)</button>
     <a class="nav-tab" href="/pipeline-3d" style="border-color:#1f6feb;color:#79c0ff;font-weight:600;">三维度流水线 Profiler 对比</a>
     <a class="nav-tab" href="/vllm-audit">vLLM 全量算子逐项核验总账</a>
     <a class="nav-tab" href="/evaluate-op">PyTorch 算子预测</a>
@@ -1650,17 +1650,19 @@ function renderExdagPage() {
   box.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
       <div>
-        <span style="font-weight:700;font-size:13px;">给定显式算法计算图 (KernelSpec + AlgorithmicDAG) 下的单算子预测与策略寻优四轮真机核验</span>
+        <span style="font-weight:700;font-size:13px;">给定显式算法计算图 (KernelSpec + AlgorithmicDAG) 下的单算子预测与策略寻优六轮真机核验</span>
         <span class="muted" style="margin-left:8px;">唯一对比真值: MetaX C550 真机 MCPTI/Kineto 15次清L2中位数实测 + FP64逐元素校验 + 启动几何核对</span>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
         <span class="muted">切换统计切片:</span>
-        <select id="exdagSliceSel" style="width:295px;" onchange="updateExdagSliceView()">
-          <option value="all_24">全部四轮汇总 (24 个单算子 × 72 个实测内核)</option>
-          <option value="round4">第 4 轮纯显式契约零模板盲测 (6 算子 × 18 内核)</option>
-          <option value="round3">第 3 轮未见形状盲测验收 (6 算子 × 18 内核)</option>
-          <option value="r3_r4_12">后两轮未见算子盲测合集 (12 算子 × 36 内核)</option>
-          <option value="r1_r2_12">前两轮迭代前后同口径对比 (12 算子 × 36 内核)</option>
+        <select id="exdagSliceSel" style="width:310px;" onchange="updateExdagSliceView()">
+          <option value="all_36">全部六轮汇总 (36 个单算子 × 108 个实测内核)</option>
+          <option value="round6">第 6 轮纯显式契约零样本终验 (6 算子 × 18 内核)</option>
+          <option value="pure_r4_r6_18">后三轮纯显式契约零模板合集 (18 算子 × 54 内核)</option>
+          <option value="round5">第 5 轮纯显式契约集 B (6 算子 × 18 内核)</option>
+          <option value="round4">第 4 轮纯显式契约集 A (6 算子 × 18 内核)</option>
+          <option value="round3">第 3 轮未见形状集 (6 算子 × 18 内核)</option>
+          <option value="r1_r2_12">前两轮初始对比集 (12 算子 × 36 内核)</option>
           <option value="round1">第 1 轮：基础显式图单算子集 (6 算子)</option>
           <option value="round2">第 2 轮：进阶融合与在线注意力集 (6 算子)</option>
         </select>
@@ -1677,8 +1679,8 @@ function renderExdagPage() {
 
     <div class="panel">
       <div class="panel-hd">
-        <span>五项核心微架构物理补漏总览（严格限定 perf_modeler/core/ 通用硬件机理，第 4 轮零模板引用、零事后调参）</span>
-        <span class="badge badge-ok">389 项单测全通过 · 第 6 模块 29/29 防选反保持 100%</span>
+        <span>七项核心微架构物理补漏总览（严格限定 perf_modeler/core/ 通用硬件机理，后三轮 18 算子零模板引用，第 6 轮零样本冻结盲测）</span>
+        <span class="badge badge-ok">404 项单测全通过 · 第 6 模块 29/29 防选反保持 100%</span>
       </div>
       <div class="panel-bd table-wrap">
         <table>
@@ -1721,9 +1723,9 @@ function renderExdagPage() {
 function updateExdagSliceView() {
   const d = STATE.exdagData;
   if (!d) return;
-  const sliceKey = document.getElementById('exdagSliceSel')?.value || 'all_24';
+  const sliceKey = document.getElementById('exdagSliceSel')?.value || 'all_36';
   const domFilter = document.getElementById('exdagDomSel')?.value || '';
-  const s = d.summaries?.[sliceKey] || d.summaries?.all_24 || d.summaries?.all_18 || {};
+  const s = d.summaries?.[sliceKey] || d.summaries?.all_36 || d.summaries?.all_24 || d.summaries?.all_18 || {};
   const nonBlasCnt = s.num_non_blas_operators ?? s.num_operators;
   const nonBlasComp = s.non_blas_beat_compile_count ?? s.beat_compile_count;
   const nonBlasEag = s.non_blas_beat_eager_count ?? s.beat_eager_count;
@@ -1764,8 +1766,8 @@ function updateExdagSliceView() {
 
   const filteredOps = (d.operators || []).filter(o => {
     if (sliceKey === 'r1_r2_12' && (o.round_id !== 'round1' && o.round_id !== 'round2')) return false;
-    if (sliceKey === 'r3_r4_12' && (o.round_id !== 'round3' && o.round_id !== 'round4')) return false;
-    if ((sliceKey === 'round1' || sliceKey === 'round2' || sliceKey === 'round3' || sliceKey === 'round4') && o.round_id !== sliceKey) return false;
+    if (sliceKey === 'pure_r4_r6_18' && !['round4', 'round5', 'round6'].includes(o.round_id)) return false;
+    if (['round1', 'round2', 'round3', 'round4', 'round5', 'round6'].includes(sliceKey) && o.round_id !== sliceKey) return false;
     if (domFilter && o.domain !== domFilter) return false;
     return true;
   });
@@ -1776,13 +1778,16 @@ function updateExdagSliceView() {
     const isSel = STATE.exdagSelectedOp === o.op_id;
     const apeCls = o.after_pick_ape_pct <= 12 ? 'badge-ok' : (o.after_pick_ape_pct <= 25 ? 'badge-warn' : 'badge-err');
     const fixedFlip = !o.before_top1_hit && o.after_top1_hit;
-    const roundBadgeCls = o.round_id === 'round4' ? 'badge-ok' : (o.round_id === 'round3' ? 'badge-blue' : 'badge-dark');
+    const roundBadgeCls = o.round_id === 'round6' ? 'badge-ok' : (['round4', 'round5'].includes(o.round_id) ? 'badge-blue' : 'badge-dark');
+    const subTag = o.is_zero_shot_final_holdout
+      ? '<br/><span class="muted" style="font-size:10px;">零样本终验</span>'
+      : (o.is_pure_explicit_schema ? '<br/><span class="muted" style="font-size:10px;">纯契约无模板</span>' : '');
     const vsCompHtml = o.is_vendor_blas_gemm
       ? `<span class="muted">厂商库</span>`
       : `<span class="badge ${o.speedup_vs_compile_span >= 1.0 ? 'badge-ok' : 'badge-warn'}">${fmt(o.speedup_vs_compile_span, 2)}x</span>`;
     return `
       <tr class="${isSel ? 'highlight' : ''}" style="cursor:pointer;" onclick="renderExdagDetail('${esc(o.op_id)}')">
-        <td class="mono"><span class="badge ${roundBadgeCls}">${esc(o.round_id.toUpperCase())}</span>${o.is_pure_explicit_schema ? '<br/><span class="muted" style="font-size:10px;">纯契约盲测</span>' : ''}</td>
+        <td class="mono"><span class="badge ${roundBadgeCls}">${esc(o.round_id.toUpperCase())}</span>${subTag}</td>
         <td class="mono"><b>${esc(o.op_id)}</b><br/><span class="muted">${esc(o.name)}</span></td>
         <td class="num">${fmt(o.after_pick_pred_us, 2)}</td>
         <td class="num"><b>${fmt(o.after_pick_meas_us, 2)}</b></td>

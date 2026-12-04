@@ -1,4 +1,4 @@
-"""构建四轮单算子显式计算图 (Explicit AlgorithmicDAG) C550 真机实测与迭代对比总账。"""
+"""构建六轮单算子显式计算图 (Explicit AlgorithmicDAG) C550 真机实测与迭代对比总账。"""
 
 from datetime import datetime, timezone
 import json
@@ -14,7 +14,6 @@ sys.path.insert(0, str(ROOT))
 from perf_modeler.core.constraint_pruner import check_constraints_and_occupancy
 from perf_modeler.core.cost_estimator import evaluate_strategy_cost
 from perf_modeler.core.engine import PerfModelingPlatform
-from perf_modeler.core.stage_graph import is_stage_standalone_kernel
 from perf_modeler.schemas.kernel_schema import KernelSpec, StrategyPoint
 from perf_modeler.schemas.profile_schema import HardwareProfile
 from perf_modeler.schemas.types import (
@@ -140,11 +139,19 @@ def build_summary() -> dict:
         ("round1", "第 1 轮：基础显式图单算子集", "build/explicit_dag_rounds/round1/results_r1.json"),
         ("round2", "第 2 轮：进阶融合与在线注意力集", "build/explicit_dag_rounds/round2/results_r2.json"),
         ("round3", "第 3 轮：未见形状盲测集", "build/explicit_dag_rounds/round3/results_r3.json"),
-        ("round4", "第 4 轮：纯显式契约零模板盲测集", "build/explicit_dag_rounds/round4/results_r4.json"),
+        ("round4", "第 4 轮：纯显式契约零模板集 A", "build/explicit_dag_rounds/round4/results_r4.json"),
+        ("round5", "第 5 轮：纯显式契约零模板集 B", "build/explicit_dag_rounds/round5/results_r5.json"),
+        ("round6", "第 6 轮：纯显式契约零样本终验集", "build/explicit_dag_rounds/round6/results_r6.json"),
     ]
-    r3_init_path = ROOT / "build/explicit_dag_rounds/round3/results_r3_blind_initial.json"
-    r3_init = json.loads(r3_init_path.read_text(encoding="utf-8")) if r3_init_path.is_file() else None
-    r3_init_by_op = {r["op_id"]: r for r in (r3_init["rows"] if r3_init else [])}
+    init_lookup = {}
+    for init_rel in (
+        "build/explicit_dag_rounds/round3/results_r3_blind_initial.json",
+        "build/explicit_dag_rounds/round5/results_r5_blind_initial.json",
+    ):
+        p = ROOT / init_rel
+        if p.is_file():
+            for r in json.loads(p.read_text(encoding="utf-8")).get("rows", []):
+                init_lookup[r["op_id"]] = r
 
     operators = []
     rounds_meta = []
@@ -198,8 +205,8 @@ def build_summary() -> dict:
                 meas_span = float(c["measured_span_us"])
 
                 before_body = float(c["predicted_body_us"])
-                if rid == "round3" and row["op_id"] in r3_init_by_op:
-                    init_cands = r3_init_by_op[row["op_id"]]["candidates"]
+                if row["op_id"] in init_lookup:
+                    init_cands = init_lookup[row["op_id"]]["candidates"]
                     match = next((ic for ic in init_cands if ic["strategy_summary"] == c["strategy_summary"]), None)
                     if match:
                         before_body = float(match["predicted_body_us"])
@@ -276,7 +283,8 @@ def build_summary() -> dict:
                 "config_id": row["config_id"],
                 "description": spec.description,
                 "is_vendor_blas_gemm": row["op_id"] in VENDOR_BLAS_OPS,
-                "is_pure_explicit_schema": rid == "round4",
+                "is_pure_explicit_schema": rid in {"round4", "round5", "round6"},
+                "is_zero_shot_final_holdout": rid == "round6",
                 "kernel_spec_file": row["kernel_spec_file"],
                 "kernel_spec_sha256": row["kernel_spec_sha256"],
                 "valid_candidates_evaluated": rep.valid_candidates_evaluated,
@@ -309,10 +317,7 @@ def build_summary() -> dict:
                 "candidates": cands_out,
             })
 
-    r1_ops = [o for o in operators if o["round_id"] == "round1"]
-    r2_ops = [o for o in operators if o["round_id"] == "round2"]
-    r3_ops = [o for o in operators if o["round_id"] == "round3"]
-    r4_ops = [o for o in operators if o["round_id"] == "round4"]
+    by_r = {rid: [o for o in operators if o["round_id"] == rid] for rid, _, _ in round_defs}
 
     physical_fixes = [
         {
@@ -341,16 +346,36 @@ def build_summary() -> dict:
             "title": "104 CU 波次驻留量化、单槽位组串行消费与全片 L2 缓存行带宽下界",
             "files": ["perf_modeler/core/matrix_producer_cadence.py", "perf_modeler/core/matrix_issue.py", "perf_modeler/core/memory_model.py"],
             "mechanism": "按单 CU 实际可共驻块数拆分串行执行波次（如 192 或 128 块在 104 CU 单块驻留下拆分为首波 104 块 + 尾波串行块），消除单槽位组在双块共驻时漏计的 CU 共享读口与子核消费耗时，并施加全片 L2 缓存行满载读取时间下界。",
-            "resolved_ops": ["ex_r3_op5_asym_gemm", "ex_r3_op6_gqa_7to1_kv2048"],
+            "resolved_ops": ["ex_r3_op5_asym_gemm", "ex_r5_op6_gqa_6to1_kv4096", "ex_r6_op6_gqa_5to1_kv3584"],
         },
         {
             "id": "fix_5_online_pv_subword_and_splitk",
             "title": "在线注意力 PV 子字宽片上收集 bank 轮次、打包指令与 Split-KV 合并核分离计费",
             "files": ["perf_modeler/core/attention_work.py", "perf_modeler/core/constraint_pruner.py", "perf_modeler/core/cost_estimator.py"],
-            "mechanism": "补齐序列主序 V 张量在片上按 16-bit 标量跨步收集时的共享内存 bank 轮次、异或地址计算与 pack_bf4 移位拼接整数指令成本，并将 split_k > 1 的部分注意力主核与跨分片重标定合并核拆分为独立计算体与双次下发；使第 3 轮 7:1 GQA 误差由 33.44% 降至 10.57%，并在第 4 轮未见 4:1 GQA (Skv=3072) 上零样本盲测达到 2.51% 误差。",
-            "resolved_ops": ["ex_r3_op6_gqa_7to1_kv2048", "ex_r4_op6_gqa_4to1_kv3072", "ex_r2_op6_gqa_decode"],
+            "mechanism": "补齐序列主序 V 张量在片上按 16-bit 标量跨步收集时的共享内存 bank 轮次、异或地址求值与 pack_bf4 移位拼接整数指令，并将 split_k > 1 的部分注意力主核与合并核拆分为独立计算体与双次下发；在第 4 轮 4:1 GQA (2.51%) 与第 6 轮 5:1 GQA (4.85%) 零样本盲测中直接验证。",
+            "resolved_ops": ["ex_r3_op6_gqa_7to1_kv2048", "ex_r4_op6_gqa_4to1_kv3072", "ex_r6_op6_gqa_5to1_kv3584"],
+        },
+        {
+            "id": "fix_6_serial_reduction_working_waves",
+            "title": "私有寄存器串行归约的有效工作 Wave 折算、单趟宽包记分牌等待与连续行 4B 只读收集",
+            "files": ["perf_modeler/core/serial_reduction.py", "perf_modeler/core/memory_model.py", "perf_modeler/core/compute_model.py"],
+            "mechanism": "区分启动线程块的资源槽位占用与并行输出包的实际工作线程数，扣除带串行归约轴 SIMT 循环中的空转 Wave，补齐单趟宽包读取到超越函数消费的暴露延迟，并恢复连续对齐行只读收集在 4B 向量宽度下的缓存行合并带宽。",
+            "resolved_ops": ["ex_r4_op5_moe_swiglu_combine", "ex_r4_op4_bag_mean_rmsnorm", "ex_r5_op4_weighted_bag_layernorm"],
+        },
+        {
+            "id": "fix_7_subword_retention_and_cta_stripes",
+            "title": "子字宽 2B 访存对齐保留率还原与多 Wave 线程块尾条带不整除并发衰减",
+            "files": ["perf_modeler/core/cta_stripes.py", "perf_modeler/core/memory_model.py", "perf_modeler/core/compute_model.py", "perf_modeler/core/cost_estimator.py"],
+            "mechanism": "禁止小于 4B 的 16-bit 半字访存覆盖已标定的窄事务带宽折减系数；当线程块内多趟连续条带存在不整除尾条带（例如 2560 列按 256×8=2048 步进拆为 2048+512）时，按完整条带与仅少量 Wave 工作的尾条带分别结算有效并发与屏障等待；在第 6 轮 3072 列缩放残差 RMSNorm 上零样本盲测误差仅 5.15% 且 3/3 排序命中。",
+            "resolved_ops": ["ex_r5_op1_gated_rmsnorm", "ex_r5_op5_moe_geglu_combine_top4", "ex_r6_op1_scaled_res_rmsnorm"],
         },
     ]
+
+    r1_r2 = by_r["round1"] + by_r["round2"]
+    r1_r3 = r1_r2 + by_r["round3"]
+    r1_r4 = r1_r3 + by_r["round4"]
+    r1_r5 = r1_r4 + by_r["round5"]
+    pure_18 = by_r["round4"] + by_r["round5"] + by_r["round6"]
 
     payload = {
         "generated_utc": datetime.now(timezone.utc).isoformat(),
@@ -360,14 +385,18 @@ def build_summary() -> dict:
         "mcpti_tick_us": MCPTI_TICK_US,
         "rounds_meta": rounds_meta,
         "summaries": {
-            "all_24": summarize_slice(operators),
-            "all_18": summarize_slice(r1_ops + r2_ops + r3_ops),
-            "r1_r2_12": summarize_slice(r1_ops + r2_ops),
-            "r3_r4_12": summarize_slice(r3_ops + r4_ops),
-            "round1": summarize_slice(r1_ops),
-            "round2": summarize_slice(r2_ops),
-            "round3": summarize_slice(r3_ops),
-            "round4": summarize_slice(r4_ops),
+            "all_36": summarize_slice(operators),
+            "pure_r4_r6_18": summarize_slice(pure_18),
+            "r1_r5_30": summarize_slice(r1_r5),
+            "all_24": summarize_slice(r1_r4),
+            "all_18": summarize_slice(r1_r3),
+            "r1_r2_12": summarize_slice(r1_r2),
+            "round1": summarize_slice(by_r["round1"]),
+            "round2": summarize_slice(by_r["round2"]),
+            "round3": summarize_slice(by_r["round3"]),
+            "round4": summarize_slice(by_r["round4"]),
+            "round5": summarize_slice(by_r["round5"]),
+            "round6": summarize_slice(by_r["round6"]),
         },
         "physical_fixes": physical_fixes,
         "operators": operators,

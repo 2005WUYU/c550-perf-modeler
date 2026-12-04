@@ -344,37 +344,42 @@ def _schedule_score_panels(panel, strategy, waves, subcores, clock_mhz, kv_hbm_b
         cohort["score_barrier_wait_hidden_us_per_panel"] = hidden
         cohort["barriers_us"] -= hidden
         cohort["consumer_us"] -= hidden
-        local = panel_train_us(cohort["producer_us"], cohort["consumer_us"], panels, deferred, reuse)
-        minimum_blocks = cohort["grid_ctas"] // cohort["active_cus"]
+        ctas = cohort["grid_ctas"]
+        minimum_blocks = ctas // cohort["active_cus"]
         shared_store = cohort["producer_shared_store_us"]
+        producer = cohort["producer_us"]
+        serial_ldg = shared_store > 0 and strategy.pipeline_stages == 1
+        bytes_per_cta_panel = kv_hbm_bytes / (grid * panels)
+        if serial_ldg and ctas in read_bw_by_cohort:
+            # The busiest CU's resident CTAs share its load and store ports.
+            # Other CUs need not finish their own loads before this CU consumes.
+            cu_load = blocks * bytes_per_cta_panel / (1000 * read_bw_by_cohort[blocks])
+            producer = max(producer, cu_load + shared_store)
+            cohort["cu_kv_hbm_us_per_panel"] = cu_load
+        local = panel_train_us(producer, cohort["consumer_us"], panels, deferred, reuse)
         if not deferred and shared_store and minimum_blocks > 1:
             # A waiting CTA can yield to a peer's arithmetic. Keep the LDS
             # writes serialized with the consumers on the same shared port.
-            issue = max(0.0, cohort["producer_us"] - shared_store)
-            arithmetic = cohort["softmax_us"] + cohort["pv_us"]
-            overlap = min(issue, (minimum_blocks - 1) * arithmetic)
+            issue = producer - shared_store
+            independent = cohort["qk_us"] + cohort["softmax_us"] + cohort["pv_us"]
+            overlap = min(issue, (minimum_blocks - 1) * independent)
             local -= (panels - 1) * overlap
         service = local
-        ctas = cohort["grid_ctas"]
         if ctas in read_bw_by_cohort:
             cohort_bytes = kv_hbm_bytes * ctas / grid
             hbm = cohort_bytes / (1000 * read_bw_by_cohort[ctas] * panels)
-            # A single resident CTA must wait for this wave's panel delivery.
-            # With several resident CTAs, one can consume while another loads.
-            # Bound the latter by the independent CTA chain and by the actual
-            # aggregate transfer, followed by the last receiving CTA's drain.
-            one_load = hbm if blocks == 1 else kv_hbm_bytes / (grid * panels * 1000 * read_bw_by_cohort[1])
-            if shared_store:
-                # A CU with one CTA has no peer to consume during delivery.
-                # Its load shares HBM with this cohort and its STS follows
-                # completion of the LDG. With peers, panel deliveries overlap.
-                one_store = shared_store / blocks
+            one_load = hbm
+            if blocks > 1 or serial_ldg:
+                one_load = bytes_per_cta_panel / (1000 * read_bw_by_cohort[1])
+            one_store = shared_store / blocks
+            if shared_store and not serial_ldg:
                 one_load = max(one_load, hbm / minimum_blocks)
-            else:
-                one_store = 0.0
             ready = max(one_load + one_store, panel["one_cta_producer_us"])
-            dependency = panel_train_us(ready, one_consumer,
-                                        panels, deferred, reuse)
+            dependency = panel_train_us(ready, one_consumer, panels, deferred, reuse)
+            if serial_ldg:
+                # The last recipient of the initial fill pays the cold cohort
+                # queue once. Subsequent panel barriers are CTA-local.
+                dependency += max(0.0, hbm - one_load)
             aggregate = panels * hbm + one_consumer
             service = max(local, aggregate, dependency)
             cohort.update(kv_hbm_bytes=cohort_bytes, kv_hbm_us_per_panel=hbm, one_cta_kv_hbm_us_per_panel=one_load,
@@ -538,6 +543,7 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
     split_merge_settled = False
     retain_spill_settled = False
     pending_reductions = {}
+    split_merge_producers = set()
 
     stage_by_id = {s.stage_id: s for s in dag.stages}
     materialized_dst_stages = {
@@ -950,7 +956,30 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             ) ** (1.0 / p_eff)
         else:
             core_body_us = mem_res.t_mem_net_us + comp_res.t_comp_net_us
+        # A dependent packet can remove overlap already credited by the roofline.
+        overlap_us = mem_res.t_mem_net_us + comp_res.t_comp_net_us - core_body_us
+        t_pipe_fill_us += min(comp_res.packet_scoreboard_us, overlap_us)
+        has_starved_tail = (len(mem_res.stripe_phases) == 2 and
+                            math.ceil(mem_res.stripe_phases[-1].lanes / q.wave_size) < comp_res.waves_per_blk)
         resource_us = core_body_us
+        if len(mem_res.stripe_phases) == 2:
+            # Overlap within each pass. When sibling waves are waiting for
+            # CTA retirement, they cannot cover the terminal load-to-use chain.
+            full, tail = mem_res.stripe_phases
+            tail_mem, tail_comp = mem_res.tail_memory_us, comp_res.tail_compute_us
+            full_mem = max(0.0, mem_res.t_mem_net_us - tail_mem)
+            full_comp = max(0.0, comp_res.t_comp_net_us - tail_comp)
+            phase_body = (full_mem ** p_eff + full_comp ** p_eff) ** (1 / p_eff)
+            tail_body = (tail_mem ** p_eff + tail_comp ** p_eff) ** (1 / p_eff)
+            idle_share = 1.0 - math.ceil(tail.lanes / q.wave_size) / math.ceil(full.lanes / q.wave_size)
+            tail_overlap = tail_mem + tail_comp - tail_body
+            # A private serial reduction has a train of operand loads; only
+            # its final step drains that train.
+            drain_steps = red_vol if st.kind == StageKind.SIMT_LOOP and any(
+                a.name != st.active_axes[-1] for a in red_axes) else 1
+            t_pipe_fill_us += idle_share * tail_overlap / drain_steps + comp_res.tail_drain_us
+            core_body_us = phase_body + tail_body
+            resource_us = core_body_us + t_pipe_fill_us
 
         raw_skew = max(1.0, spec.dynamic_stats.sync_skew_ratio)
         if red_vol <= 1 and st.op_counts.serial_dep_unit is None:
@@ -1238,6 +1267,15 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
                 service = max(tree["shuffle_issue_us"], tree["shared_service_us"], tree["dependent_path_us"])
                 floor = max(service, read_service + tree["terminal_dependency_us"],
                             _column_reduction_service(tree, traffic, comp_res, mem_res, st_occ, profile, read_service))
+                if has_starved_tail and tree["wave_partials_per_result"] > 1:
+                    # Sibling waves have reached the tree. The final contributing
+                    # packet must retire before its shuffle and shared handoff.
+                    # Its per-element SFUs have already executed in the tail pass.
+                    packet_sfu_ticks = sum(profile.compute.units[u].true_latency_ticks
+                                           for u, n in st.op_counts.per_iter_ops.items()
+                                           if n >= 1 and u.startswith("sfu_") and u in profile.compute.units)
+                    handoff = tree["terminal_dependency_us"] - packet_sfu_ticks / (clk_ghz * 1000)
+                    floor = max(floor, resource_us + handoff)
                 pending_reductions[st.stage_id] = (tree, max(0.0, floor - resource_us) * rep_cnt,
                                                     service * rep_cnt, rep_cnt)
         operands = row_operands(spec, st) if strategy.gather_rows_per_cta or not standalone_stages else None
@@ -1406,6 +1444,12 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
         )
         if (st.stage_id in register_epilogues and not is_new_kernel) or lane_local_fused_stage:
             launch_us = 0.0  # Same lane, no intermediate CTA barrier or device launch.
+        if (not is_new_kernel and st.kind == StageKind.SIMT_LOOP and incoming_intra
+                and all(e.src_stage_id in split_merge_producers for e in incoming_intra)):
+            # The producer already priced and launched the deterministic merge.
+            # Its pointwise epilogue consumes the merged value in that second
+            # kernel. There is no additional CTA handoff across the launch.
+            launch_us = 0.0
         if not is_new_kernel and (owner or st.stage_id in row_reducers):
             links = [e for e in dag.edges if st.stage_id in (e.src_stage_id, e.dst_stage_id)]
             if all(res_map.get(e.edge_id) in {ResidencePolicy.REGISTER_RETAIN, ResidencePolicy.REREAD_SOURCE}
@@ -1443,6 +1487,8 @@ def _evaluate_launch_cost(spec, dag, strategy, occ, profile, *, force_unfused_st
             and strategy.split_k > 1
             and extra_launches_eff >= 1
         )
+        if is_two_launch_split:
+            split_merge_producers.add(st.stage_id)
 
         stage_breakdowns.append(
             StageBreakdown(

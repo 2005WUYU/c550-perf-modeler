@@ -8,6 +8,7 @@
 
 from dataclasses import dataclass
 import math
+from itertools import product
 from typing import Dict, List, Optional, Tuple
 
 from ..schemas.kernel_schema import (
@@ -25,6 +26,7 @@ from .attention_work import attention_work, online_attention_detail, online_resc
 from .memory_model import MemoryDurationResult, StageTrafficStats
 from .stage_graph import PointwiseIssue, pointwise_issue
 from .column_contraction import ColumnContraction
+from .serial_reduction import serial_lane_packet
 
 
 @dataclass
@@ -43,6 +45,9 @@ class ComputeDurationResult:
     is_single_buf_smem_loop: bool
     waves_per_blk: int
     projected_scalar_sfu_us: float = 0.0
+    packet_scoreboard_us: float = 0.0
+    tail_compute_us: float = 0.0
+    tail_drain_us: float = 0.0
 
 
 def resolve_compute_unit_name(raw_key: str, strategy: StrategyPoint) -> str:
@@ -127,6 +132,42 @@ def lookup_co_issue_eta_with_memory(
     if wave_mode == WaveRoleMode.SPLIT_WAVE:
         return profile.compute.co_issue_eta_split_wave.get(key, 0.2)
     return profile.compute.co_issue_eta_same_wave.get(key, 0.7)
+
+
+def _terminal_packet_drain_us(stage, strategy, profile, traffic, mem_res, wave_groups, waves_per_blk,
+                              is_sustained, clk_ghz):
+    q, comp_p, mem_p = profile.quota, profile.compute, profile.memory
+    tail = mem_res.stripe_phases[-1]
+    tail_waves = math.ceil(tail.lanes / q.wave_size)
+    # The last packet cannot hide its own load and dependent arithmetic
+    # behind a subsequent trip. Price the last issuing wave of a cohort,
+    # not one latency per waiting wave or per block.
+    idle_share = 1.0 - tail_waves / waves_per_blk
+    if not idle_share:
+        return 0.0
+    scalar_ticks = 0.0
+    issue_ticks = 0.0
+    for unit, count in stage.op_counts.per_iter_ops.items():
+        hw = comp_p.units.get(resolve_compute_unit_name(unit, strategy))
+        if hw is None or count < 1:
+            continue  # The row statistic and its shuffle handoff run after the loop.
+        insts = count * q.wave_size / hw.work_per_wave_inst
+        scalar_ticks += insts * hw.true_latency_ticks
+        peak = hw.peak_rate_tops_sustained if is_sustained else hw.peak_rate_tops_burst
+        issue_ticks += count * q.wave_size * q.cu_count * q.subcores_per_cu * clk_ghz / (peak * 1000)
+    # With operation counts, approximate the terminal component as an in-order
+    # chain. Earlier components issue on the same subcore.
+    packet_ticks = (tail.packet_elements - 1) * issue_ticks + scalar_ticks
+    hot = sum(l2 for _, l2 in traffic.operand_read_bytes.values())
+    cold = sum(hbm for hbm, _ in traffic.operand_read_bytes.values())
+    tail_drain_us = 0.0
+    for repeats, _, chip_blocks in wave_groups:
+        window = chip_blocks * tail_waves * mem_res.tail_per_wave_inflight_bytes
+        load = window / (window + mem_p.littles_law_half_sat_bytes)
+        hbm_ns = mem_p.hbm_zero_load_latency_ns * (1.0 + load * (mem_p.loaded_latency_max_multiplier - 1.0))
+        read_ns = (cold * hbm_ns + hot * mem_p.l2_hit_latency_ns) / (cold + hot) if cold + hot else 0.0
+        tail_drain_us += repeats * idle_share * (read_ns / 1000 + packet_ticks / (1000 * clk_ghz))
+    return tail_drain_us
 
 
 def evaluate_compute_waves_duration(
@@ -370,6 +411,8 @@ def evaluate_compute_waves_duration(
                                and not (matrix_loop or {}).get("explicit_single_bank_ready"))
     smem_bytes_per_blk = smem_rw_b / max(1, occ.grid_blocks)
     waves_per_blk = max(1, strategy.block_threads // q.wave_size)
+    packet = serial_lane_packet(spec, dag, stage, strategy) if spec and not smem_rw_b else None
+    working_waves = math.ceil(packet.working_lanes / q.wave_size) if packet else waves_per_blk
     smem_ilp = 2.0 if stage.kind in {StageKind.SIMT_LOOP, StageKind.MMA_LOOP} else 1.0
 
     def _eval_smem_cu_bw_gbs(n_waves_cu: int) -> float:
@@ -421,8 +464,11 @@ def evaluate_compute_waves_duration(
         tail_active = max(tail_bw, occ.grid_blocks - (full_waves * res_blks) * q.cu_count)
         wave_groups.append((1, tail_bw, tail_active))
 
-    for repeat_waves, b_w, active_blks_wave in wave_groups:
-        w_active_cu = b_w * waves_per_blk
+    tail_compute_us = 0.0
+    phases = mem_res.stripe_phases
+    for (repeat_waves, b_w, active_blks_wave), phase in product(wave_groups, phases or (None,)):
+        phase_waves = math.ceil(phase.lanes / q.wave_size) if phase else working_waves
+        w_active_cu = b_w * phase_waves
 
         wave_unit_times: List[Tuple[str, float]] = []
         for u_name, p_ops in padded_unit_ops.items():
@@ -451,12 +497,20 @@ def evaluate_compute_waves_duration(
                 active_unit_waves = b_w * matrix_loop["mma_waves_per_cta"]
                 if matrix_loop["scope"] == "native_output_fragments":
                     ilp = matrix_loop["independent_accumulator_fragments_per_cta"] / matrix_loop["mma_waves_per_cta"]
+            if len(phases) == 2 and phase is phases[-1] and phase_waves < waves_per_blk:
+                # The tail has no subsequent independent column packet. The
+                # remaining wave can interleave with peers on its subcore, but
+                # cannot borrow independent passes from the preceding stripe.
+                ilp = min(ilp, packet.reduction_steps if packet else phase.trips)
             c_flight = active_unit_waves * ilp
             sat_eff = c_flight / ((c_flight ** 4 + c_sat ** 4) ** 0.25)
             subcore_cap = min(1.0, active_unit_waves / float(max(1, q.subcores_per_cu)))
             eff_cu_rate = max(1e6, pk_cu * min(subcore_cap, sat_eff))
 
             u_us = (b_w * ops_per_block / eff_cu_rate) * 1e6
+            if phase:
+                # A masked wave issues the instruction even if only a few lanes contribute.
+                u_us *= phase.work_fraction * phase_waves * q.wave_size / phase.lanes
             if u_name in projected_sfus:
                 projected_scalar_sfu_us += repeat_waves * u_us
             wave_unit_times.append((u_name, u_us))
@@ -473,6 +527,8 @@ def evaluate_compute_waves_duration(
 
             if smem_rw_b > 0:
                 smem_wave_us = ((b_w * smem_bytes_per_blk) / (_eval_smem_cu_bw_gbs(w_active_cu) * 1e9)) * 1e6
+                if phase:
+                    smem_wave_us *= phase.work_fraction
                 if (
                     u_dom_name.startswith("mma")
                     and not mem_res.has_smem_conflict_risk
@@ -483,6 +539,8 @@ def evaluate_compute_waves_duration(
                     eta_smem = lookup_co_issue_eta_with_memory(profile, u_dom_name, "shared_load", strategy.wave_role_mode)
                     t_acc = max(t_acc, smem_wave_us) + (1.0 - max(-1.0, min(1.0, eta_smem))) * min(t_acc, smem_wave_us) * 0.35
 
+            if phase and phase is phases[-1]:
+                tail_compute_us += repeat_waves * t_acc
             if is_single_buf_smem_loop:
                 v_wave_chip = active_blks_wave * waves_per_blk * mem_res.per_wave_inflight_bytes
                 conc_wave = v_wave_chip / (v_wave_chip + mem_p.littles_law_half_sat_bytes)
@@ -493,7 +551,9 @@ def evaluate_compute_waves_duration(
                     + 70.0
                 )
                 t_serial_1blk_us = exec_1blk_floor_us + num_k_tiles * per_kt_stall_ns * 1e-3
-                t_tput_wave = t_acc + b_w * num_k_tiles * 0.055
+                fraction = phase.work_fraction if phase else 1.0
+                t_serial_1blk_us *= fraction
+                t_tput_wave = t_acc + fraction * b_w * num_k_tiles * 0.055
                 t_wave_eff = ((t_serial_1blk_us ** 4) + (t_tput_wave ** 4)) ** 0.25
                 t_unhidden_barrier_us += repeat_waves * max(0.0, t_wave_eff - t_acc)
                 t_comp_waves_us += repeat_waves * t_acc
@@ -593,4 +653,9 @@ def evaluate_compute_waves_duration(
         is_single_buf_smem_loop=is_single_buf_smem_loop,
         waves_per_blk=waves_per_blk,
         projected_scalar_sfu_us=projected_scalar_sfu_us,
+        tail_compute_us=tail_compute_us,
+        tail_drain_us=(_terminal_packet_drain_us(stage, strategy, profile, traffic, mem_res, wave_groups,
+                                                 waves_per_blk, is_sustained, clk_ghz) if len(phases) == 2 else 0.0),
+        packet_scoreboard_us=(packet.scoreboard_wait_us(stage, traffic, profile, occ, mem_res.per_wave_inflight_bytes)
+                              if packet else 0.0),
     )

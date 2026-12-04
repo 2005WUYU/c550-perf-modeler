@@ -49,6 +49,7 @@ from .row_reduction import row_primitive
 from .row_topk_service import row_group_lanes
 from .mapped_row_service import register_stream_program, register_stream_values
 from .row_gather import streams_gather_into_sum
+from .serial_reduction import serial_lane_packet
 from .stage_graph import (
     compute_stage_grid_blocks as _compute_stage_grid_blocks_impl,
     is_stage_standalone_kernel,
@@ -128,7 +129,7 @@ def _residency_limits(strategy, profile, smem_bytes, live_regs):
     return blocks, allocated, limiting
 
 
-def _independent_stage_resources(spec, dag, stage, strategy, profile):
+def _independent_stage_resources(spec, dag, stage, strategy, profile, packet=None):
     """A separate kernel sees its own operands, row fragments and CTA-local scratch."""
     local = strategy.for_stage(stage.stage_id)
     axes = set(stage.active_axes)
@@ -143,7 +144,8 @@ def _independent_stage_resources(spec, dag, stage, strategy, profile):
     if stores_intermediate and not any('write' in a.access_mode for a in stage.accesses):
         operand_count += 1
     smem = estimate_shared_mem_bytes(spec, local_dag, local, profile)
-    live = estimate_live_registers_per_thread(spec, local_dag, local, profile, operand_count=operand_count)
+    live = estimate_live_registers_per_thread(spec, local_dag, local, profile, operand_count=operand_count,
+                                              stage_packet=packet)
     # A streaming reduction owns a partial accumulator per active lane. Explicit
     # retained fragments are counted separately by the register estimator.
     if stage.kind == StageKind.REDUCTION_LOOP and local.reduction_policy != ReductionPolicy.WAVE_PER_ROW:
@@ -187,8 +189,10 @@ def derive_stage_occupancy(
     limiting = base_occ.limiting_resource
 
     # 若当前阶段是独立启动的非 MMA 轻量核且不占用主阶段 Shared 分块缓冲，释放因主阶段大 Shared/MMA 寄存器造成的伪驻留锁死
-    if standalone and len(dag.stages) > 1 and stage.kind in {StageKind.REDUCTION_LOOP, StageKind.MMA_LOOP}:
-        st_smem, st_live_regs = _independent_stage_resources(spec, dag, stage, strategy, profile)
+    packet = serial_lane_packet(spec, dag, stage, strategy) if standalone and len(dag.stages) > 1 else None
+    if standalone and len(dag.stages) > 1 and (
+            stage.kind in {StageKind.REDUCTION_LOOP, StageKind.MMA_LOOP} or packet):
+        st_smem, st_live_regs = _independent_stage_resources(spec, dag, stage, strategy, profile, packet)
         b_res, st_alloc_regs, limiting = _residency_limits(strategy, profile, st_smem, st_live_regs)
         st_spill = max(0, st_live_regs - q.max_registers_per_thread) * 4
     elif (
@@ -510,7 +514,7 @@ def estimate_live_registers_per_thread(
     dag: AlgorithmicDAG,
     strategy: StrategyPoint,
     profile: HardwareProfile,
-    *, operand_count: Optional[int] = None,
+    *, operand_count: Optional[int] = None, stage_packet=None,
 ) -> int:
     """基于活跃状态与分片结构的白盒线程寄存器估算器 R_live(sigma)。"""
     if dag.dag_id == PULL_DAG_ID:
@@ -672,6 +676,16 @@ def estimate_live_registers_per_thread(
 
             r_mma_peak = max(r_mma_peak, r_c + r_ab + r_stat + r_ldg_sts)
         elif st.kind == StageKind.SIMT_LOOP:
+            local = strategy.for_stage(st.stage_id)
+            packet = stage_packet or serial_lane_packet(spec, dag, st, local)
+            if packet and packet.has_dependent_sfu(st):
+                # The output carry survives the fold. At the per-step SFU,
+                # each full-domain operand has expanded into arithmetic lanes.
+                elements = packet.packet_elements
+                carry = math.ceil(elements * local.acc_dtype.bytes_exact / 4)
+                inputs = sum(math.ceil(elements * max(local.mul_dtype.bytes_exact, t.dtype.bytes_exact) / 4)
+                             for t in packet.full_reads)
+                r_mma_peak = max(r_mma_peak, carry + inputs + packet.broadcast_words)
             red_dims = [tiles.get(ax.name, ax.extent) for ax in st_red_axes]
             smem_reads = [
                 acc for acc in st.accesses
