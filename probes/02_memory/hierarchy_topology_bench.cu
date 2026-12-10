@@ -32,8 +32,8 @@ enum class CacheHintMode : int {
 template <CacheHintMode Hint>
 __global__ void probe_global_pchase_kernel(
     const uint64_t* __restrict__ ring, int chase_steps,
-    uint64_t* out_cycles_and_ns, uint64_t* sink) {
-    uint64_t curr = 0;
+    uint64_t* io_cursor, uint64_t* out_cycles_and_ns, uint64_t* sink) {
+    uint64_t curr = (io_cursor != nullptr) ? *io_cursor : 0ull;
 
     hal::cta_barrier();
     const uint64_t t0_ns = hal::read_globaltimer();
@@ -63,9 +63,21 @@ __global__ void probe_global_pchase_kernel(
     const uint64_t c1 = hal::read_clock64();
     const uint64_t t1_ns = hal::read_globaltimer();
 
+    if (io_cursor != nullptr) *io_cursor = curr;
     out_cycles_and_ns[0] = c1 - c0;
     out_cycles_and_ns[1] = (t1_ns > t0_ns) ? (t1_ns - t0_ns) : 0ull;
     hal::prevent_dce_u64(s_drain, sink);
+}
+
+__global__ void warmup_pchase_ring_lines_kernel(
+    const uint64_t* __restrict__ ring, size_t num_nodes, size_t stride_u64, uint64_t* sink) {
+    const size_t idx = hal::global_thread_id();
+    const size_t step = hal::total_grid_threads();
+    uint64_t acc = 0ull;
+    for (size_t i = idx; i < num_nodes; i += step) {
+        acc ^= hal::ld_global_cg_u64(ring + i * stride_u64);
+    }
+    hal::prevent_dce_u64(acc, sink);
 }
 
 // Shared Memory Pointer Chasing Latency (Sattolo single-cycle ring pre-generated on host)
@@ -231,6 +243,33 @@ __global__ void probe_clock_overhead_kernel(uint32_t* out_ovh, uint64_t* sink) {
     hal::prevent_dce_u64(s_dep, sink);
 }
 
+// Multi-SM L2 Cross-Die (NV-HBI) vs Intra-Die Latency Probe
+__global__ void probe_l2_multism_die_asymmetry_kernel(
+    const uint64_t* __restrict__ buf, size_t stride_u64, int num_probes,
+    uint32_t* out_sm_median_cycles, uint32_t* out_smids, uint64_t* sink) {
+    if (threadIdx.x != 0u) return;
+    __shared__ uint64_t s_dep;
+    const uint32_t s_addr = hal::cvta_smem_u32(&s_dep);
+    uint64_t acc = 0ull;
+    uint64_t min_lat = ~0ull;
+    uint64_t sum_lat = 0ull;
+
+    for (int i = 0; i < num_probes; ++i) {
+        const uint64_t* ptr = buf + static_cast<size_t>((i + blockIdx.x * 7) % num_probes) * stride_u64;
+        const uint64_t c0 = hal::read_clock64();
+        const uint64_t val = hal::ld_global_cg_u64(ptr);
+        hal::st_shared_u64(s_addr, val);
+        const uint64_t c1 = hal::read_clock64();
+        const uint64_t dt = (c1 > c0) ? (c1 - c0) : 0ull;
+        if (dt < min_lat) min_lat = dt;
+        sum_lat += dt;
+        acc ^= val;
+    }
+    out_sm_median_cycles[blockIdx.x] = static_cast<uint32_t>(sum_lat / static_cast<uint64_t>(num_probes));
+    out_smids[blockIdx.x] = hal::read_smid();
+    hal::prevent_dce_u64(acc ^ s_dep ^ min_lat, sink);
+}
+
 // ============================================================================
 // 3. Unloaded Bandwidth vs Concurrency (Little's Law In-Flight Bytes Sweep)
 // ============================================================================
@@ -316,22 +355,41 @@ JsonValue detect_cache_levels_from_curve(const std::vector<SweepPoint>& curve) {
 
 template <CacheHintMode Hint>
 SweepPoint run_sattolo_pchase_point(
-    DeviceBuffer<uint64_t>& d_ring, size_t num_nodes, size_t stride_bytes,
+    const DeviceContext& ctx, L2FlushController& l2_flusher,
+    DeviceBuffer<uint64_t>& d_ring, DeviceBuffer<uint64_t>& d_cursor,
+    size_t num_nodes, size_t stride_bytes,
     const BenchmarkConfig& cfg, DeviceBuffer<uint64_t>& d_clk_ns, DeviceBuffer<uint64_t>& d_sink) {
     const size_t safe_nodes = std::max<size_t>(16, num_nodes);
     const size_t stride_u64 = std::max<size_t>(1, stride_bytes / sizeof(uint64_t));
+    const size_t working_bytes = safe_nodes * stride_bytes;
 
     // Build guaranteed single-cycle random Sattolo permutation on device (eliminates hardware
     // linear stream prefetcher leakage and stride/working-set GCD wrap-around).
     build_sattolo_u64_ring_on_device(
         d_ring.data(), safe_nodes, stride_u64,
         0x9e3779b97f4a7c15ull ^ (safe_nodes * 1315423911ull + stride_bytes));
+    d_cursor.zero();
 
-    // Warm up the active working set once so lines that fit in L1/L2 populate naturally
-    const int warm_steps = static_cast<int>(
-        std::min<size_t>(2048, std::max<size_t>(32, (safe_nodes + 31) / 32)));
-    probe_global_pchase_kernel<Hint><<<1, 1>>>(d_ring.data(), warm_steps, d_clk_ns.data(), d_sink.data());
-    CUDA_CHECK(cudaDeviceSynchronize());
+    // Populate cache lines properly before measuring:
+    // - Small L1 rings (<= 512 KB): single-CTA pointer chase warms L1/L2 directly on SM 0.
+    // - Larger rings (> 512 KB): if working set <= 2*L2, stream all nodes through L2 so L2-resident
+    //   sets (e.g. 64 MB on B300 128 MB L2) stay 100% warm; if > 2*L2, flush L2 first so HBM reads
+    //   hit cold DRAM instead of leftover cache lines.
+    if (working_bytes <= (512ull << 10)) {
+        const int warm_steps = static_cast<int>(
+            std::min<size_t>(2048, std::max<size_t>(32, (safe_nodes + 31) / 32)));
+        probe_global_pchase_kernel<Hint><<<1, 1>>>(
+            d_ring.data(), warm_steps, d_cursor.data(), d_clk_ns.data(), d_sink.data());
+        CUDA_CHECK(cudaDeviceSynchronize());
+    } else if (working_bytes <= std::max<size_t>(128ull << 20, ctx.reported_l2_bytes() * 2ull)) {
+        const int warm_blocks = std::min<int>(std::max(1, ctx.sm_count() * 4), 1024);
+        warmup_pchase_ring_lines_kernel<<<warm_blocks, 256>>>(
+            d_ring.data(), safe_nodes, stride_u64, d_sink.data());
+        CUDA_CHECK(cudaDeviceSynchronize());
+    } else {
+        l2_flusher.flush();
+        CUDA_CHECK(cudaDeviceSynchronize());
+    }
 
     constexpr int kStepsLo = 16;
     constexpr int kStepsHi = 80;
@@ -340,9 +398,11 @@ SweepPoint run_sattolo_pchase_point(
     auto st = run_calibrated_multi_metric<2>(cfg, [&]() -> std::array<double, 2> {
         uint64_t lo_pair[2] = {0, 0};
         uint64_t hi_pair[2] = {0, 0};
-        probe_global_pchase_kernel<Hint><<<1, 1>>>(d_ring.data(), kStepsLo, d_clk_ns.data(), d_sink.data());
+        probe_global_pchase_kernel<Hint><<<1, 1>>>(
+            d_ring.data(), kStepsLo, d_cursor.data(), d_clk_ns.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(lo_pair, d_clk_ns.data(), 2 * sizeof(uint64_t), cudaMemcpyDeviceToHost));
-        probe_global_pchase_kernel<Hint><<<1, 1>>>(d_ring.data(), kStepsHi, d_clk_ns.data(), d_sink.data());
+        probe_global_pchase_kernel<Hint><<<1, 1>>>(
+            d_ring.data(), kStepsHi, d_cursor.data(), d_clk_ns.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(hi_pair, d_clk_ns.data(), 2 * sizeof(uint64_t), cudaMemcpyDeviceToHost));
         const double cyc = (hi_pair[0] > lo_pair[0]) ? static_cast<double>(hi_pair[0] - lo_pair[0]) / kDeltaLoads : 0.0;
         const double ns = (hi_pair[1] > lo_pair[1]) ? static_cast<double>(hi_pair[1] - lo_pair[1]) / kDeltaLoads : 0.0;
@@ -350,7 +410,7 @@ SweepPoint run_sattolo_pchase_point(
     });
 
     SweepPoint pt{};
-    pt.bytes = safe_nodes * stride_bytes;
+    pt.bytes = working_bytes;
     pt.cycles = st.metrics[0].median;
     pt.latency_ns = st.metrics[1].median;
     return pt;
@@ -375,7 +435,7 @@ double measure_tlb_span_cycles(
 
     const int warm_steps = static_cast<int>((num_pages + 31) / 32) + 4;
     probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1>>>(
-        d_arena.data(), warm_steps, d_clk_ns.data(), d_sink.data());
+        d_arena.data(), warm_steps, nullptr, d_clk_ns.data(), d_sink.data());
     CUDA_CHECK(cudaDeviceSynchronize());
 
     constexpr int kLo = 16;
@@ -385,10 +445,10 @@ double measure_tlb_span_cycles(
     auto st = run_calibrated_metric(cfg, [&]() -> double {
         uint64_t c0 = 0, c1 = 0;
         probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1>>>(
-            d_arena.data(), kLo, d_clk_ns.data(), d_sink.data());
+            d_arena.data(), kLo, nullptr, d_clk_ns.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(&c0, d_clk_ns.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
         probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1>>>(
-            d_arena.data(), kHi, d_clk_ns.data(), d_sink.data());
+            d_arena.data(), kHi, nullptr, d_clk_ns.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(&c1, d_clk_ns.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
         return (c1 > c0) ? static_cast<double>(c1 - c0) / kDelta : 0.0;
     });
@@ -426,14 +486,17 @@ JsonValue run_hierarchy_topology_benchmarks(
     JsonValue out = JsonValue::object();
 
     // ------------------------------------------------------------------------
-    // 1. Adaptive Sattolo Pointer-Chasing Working Set Sweep (4 KB -> 256 MB+)
+    // 1. Adaptive Sattolo Pointer-Chasing Working Set Sweep (4 KB -> 512 MB / 4x L2)
     // ------------------------------------------------------------------------
     if (cfg.verbose) {
-        std::printf("  [Hierarchy] Adaptive Sattolo pointer-chasing working set sweep (4 KB -> 256 MB) ...\n");
+        std::printf("  [Hierarchy] Adaptive Sattolo pointer-chasing working set sweep (4 KB -> 4x L2) ...\n");
     }
     const size_t max_ring_bytes = std::max<size_t>(
-        256ull << 20, static_cast<size_t>(4) * ctx.reported_l2_bytes());
+        cfg.quick_mode ? (256ull << 20) : (512ull << 20),
+        static_cast<size_t>(4) * ctx.reported_l2_bytes());
     DeviceBuffer<uint64_t> d_ring(max_ring_bytes / sizeof(uint64_t));
+    DeviceBuffer<uint64_t> d_cursor(1);
+    d_cursor.zero();
 
     // Fine 6-step/octave candidate grid (~1.12x geometric spacing); AdaptiveSweeper probes
     // 1.5x–2x coarse grid first and automatically bisects L1->L2 and L2->HBM capacity cliffs.
@@ -453,7 +516,7 @@ JsonValue run_hierarchy_topology_benchmarks(
         [&](size_t bytes) -> SweepPoint {
             const size_t nodes = std::max<size_t>(32, bytes / 128ull);
             return run_sattolo_pchase_point<CacheHintMode::kGlobalCa>(
-                d_ring, nodes, 128ull, cfg, d_clk_ns, d_sink64);
+                ctx, l2_flusher, d_ring, d_cursor, nodes, 128ull, cfg, d_clk_ns, d_sink64);
         },
         [](const SweepPoint& p) { return static_cast<double>(p.bytes); },
         [](const SweepPoint& p) { return std::max(1.0, p.cycles); });
@@ -482,7 +545,7 @@ JsonValue run_hierarchy_topology_benchmarks(
     for (size_t s_bytes : {16ull, 32ull, 64ull, 128ull, 256ull, 512ull}) {
         const size_t num_nodes = std::max<size_t>(128, 16384ull / s_bytes);
         const SweepPoint sp = run_sattolo_pchase_point<CacheHintMode::kGlobalCa>(
-            d_ring, num_nodes, s_bytes, cfg, d_clk_ns, d_sink64);
+            ctx, l2_flusher, d_ring, d_cursor, num_nodes, s_bytes, cfg, d_clk_ns, d_sink64);
         JsonValue row = JsonValue::object();
         row["stride_bytes"] = static_cast<uint64_t>(s_bytes);
         row["ring_nodes_visited"] = static_cast<uint64_t>(num_nodes);
@@ -506,7 +569,7 @@ JsonValue run_hierarchy_topology_benchmarks(
 
         build_sattolo_u64_ring_on_device(d_ring.data(), kNumProbes, stride_u64, 0xabcdef0123456789ull);
         probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1>>>(
-            d_ring.data(), 32, d_clk_ns.data(), d_sink64.data());
+            d_ring.data(), 32, nullptr, d_clk_ns.data(), d_sink64.data());
         CUDA_CHECK(cudaDeviceSynchronize());
 
         DeviceBuffer<uint32_t> d_lats(kNumProbes);
@@ -540,6 +603,32 @@ JsonValue run_hierarchy_topology_benchmarks(
             l2_numa["cross_xbar_penalty_cycles"] = delta;
             l2_numa["dual_partition_asymmetry_detected"] = (delta > 20.0);
         }
+
+        // Multi-SM cross-die L2 latency asymmetry probe (for dual-die Blackwell NV-HBI)
+        const int n_sms = std::max(1, ctx.sm_count());
+        DeviceBuffer<uint32_t> d_sm_lats(n_sms);
+        DeviceBuffer<uint32_t> d_smids(n_sms);
+        probe_l2_multism_die_asymmetry_kernel<<<n_sms, 32>>>(
+            d_ring.data(), stride_u64, kNumProbes, d_sm_lats.data(), d_smids.data(), d_sink64.data());
+        CUDA_CHECK(cudaDeviceSynchronize());
+        std::vector<uint32_t> h_sm_lats(n_sms);
+        CUDA_CHECK(cudaMemcpy(h_sm_lats.data(), d_sm_lats.data(), n_sms * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+        std::vector<double> sm_adj;
+        sm_adj.reserve(n_sms);
+        for (uint32_t raw : h_sm_lats) {
+            const double v = (raw > ovh) ? static_cast<double>(raw - ovh) : static_cast<double>(raw);
+            if (v < 600.0) sm_adj.push_back(v);
+        }
+        std::sort(sm_adj.begin(), sm_adj.end());
+        if (sm_adj.size() >= 4) {
+            const double sm_p10 = sm_adj[sm_adj.size() * 10 / 100];
+            const double sm_p50 = sm_adj[sm_adj.size() * 50 / 100];
+            const double sm_p90 = sm_adj[sm_adj.size() * 90 / 100];
+            l2_numa["multism_l2_p10_cycles"] = sm_p10;
+            l2_numa["multism_l2_p50_cycles"] = sm_p50;
+            l2_numa["multism_l2_p90_cycles"] = sm_p90;
+            l2_numa["multism_cross_die_spread_cycles"] = sm_p90 - sm_p10;
+        }
         out["l2_partition_asymmetry"] = l2_numa;
     }
 
@@ -570,13 +659,17 @@ JsonValue run_hierarchy_topology_benchmarks(
     }
 
     paths["ld_global_ca_l1_hit_cycles"] =
-        run_sattolo_pchase_point<CacheHintMode::kGlobalCa>(d_ring, 128, 128, cfg, d_clk_ns, d_sink64).cycles;
+        run_sattolo_pchase_point<CacheHintMode::kGlobalCa>(
+            ctx, l2_flusher, d_ring, d_cursor, 128, 128, cfg, d_clk_ns, d_sink64).cycles;
     paths["ld_global_cg_l2_hit_cycles"] =
-        run_sattolo_pchase_point<CacheHintMode::kGlobalCg>(d_ring, (4ull << 20) / 128ull, 128, cfg, d_clk_ns, d_sink64).cycles;
+        run_sattolo_pchase_point<CacheHintMode::kGlobalCg>(
+            ctx, l2_flusher, d_ring, d_cursor, (4ull << 20) / 128ull, 128, cfg, d_clk_ns, d_sink64).cycles;
     paths["ld_global_cs_l2_hit_cycles"] =
-        run_sattolo_pchase_point<CacheHintMode::kGlobalCs>(d_ring, (4ull << 20) / 128ull, 128, cfg, d_clk_ns, d_sink64).cycles;
+        run_sattolo_pchase_point<CacheHintMode::kGlobalCs>(
+            ctx, l2_flusher, d_ring, d_cursor, (4ull << 20) / 128ull, 128, cfg, d_clk_ns, d_sink64).cycles;
     paths["ld_global_nc_l1tex_hit_cycles"] =
-        run_sattolo_pchase_point<CacheHintMode::kGlobalNc>(d_ring, 128, 128, cfg, d_clk_ns, d_sink64).cycles;
+        run_sattolo_pchase_point<CacheHintMode::kGlobalNc>(
+            ctx, l2_flusher, d_ring, d_cursor, 128, 128, cfg, d_clk_ns, d_sink64).cycles;
 
     // Constant memory uniform vs full-wave divergent latency
     {
@@ -624,9 +717,9 @@ JsonValue run_hierarchy_topology_benchmarks(
         paths["local_mem_spill_l1_overflow_cycles"] = measure_local(ctx.sm_count(), 512);
     }
 
-    // Hopper Cluster DSMEM SM-to-SM Latency (Cluster Size = 2 and 4)
+    // Hopper / Blackwell Cluster DSMEM SM-to-SM Latency (Cluster Size = 2 and 4)
 #if !CALIB_BACKEND_METAX_MACA && defined(CUDART_VERSION) && (CUDART_VERSION >= 11080)
-    if (ctx.is_hopper_sm90()) {
+    if (ctx.supports_cluster_dsmem()) {
         auto measure_dsmem = [&](unsigned int cluster_sz) -> double {
             cudaLaunchConfig_t launch_cfg{};
             launch_cfg.gridDim = dim3(cluster_sz, 1, 1);
@@ -807,8 +900,10 @@ JsonValue run_hierarchy_topology_benchmarks(
         DeviceBuffer<uint4> d_bg_dst(bg_bytes / sizeof(uint4));
         d_bg_dst.zero();
 
-        const size_t fg_ring_bytes = std::max<size_t>(128ull << 20, 3ull * ctx.reported_l2_bytes());
+        const size_t fg_ring_bytes = std::max<size_t>(256ull << 20, 4ull * ctx.reported_l2_bytes());
         DeviceBuffer<uint64_t> d_fg_ring(fg_ring_bytes / sizeof(uint64_t));
+        DeviceBuffer<uint64_t> d_fg_cursor(1);
+        d_fg_cursor.zero();
         const size_t fg_nodes = fg_ring_bytes / 128ull;
         build_sattolo_u64_ring_on_device(d_fg_ring.data(), fg_nodes, 128ull / sizeof(uint64_t), 0xfeedfacecafebeefull);
 
@@ -841,9 +936,11 @@ JsonValue run_hierarchy_topology_benchmarks(
                         d_hbm.data(), d_bg_dst.data(),
                         std::min(d_hbm.size(), d_bg_dst.size()),
                         bg_blocks, 256);
+                } else {
+                    l2_flusher.flush(fg_stream);
                 }
                 probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1, 0, fg_stream>>>(
-                    d_fg_ring.data(), kChaseSteps, d_clk_ns.data(), d_sink64.data());
+                    d_fg_ring.data(), kChaseSteps, d_fg_cursor.data(), d_clk_ns.data(), d_sink64.data());
                 CUDA_CHECK(cudaStreamSynchronize(fg_stream));
 
                 BackgroundStressMetrics bgm{};

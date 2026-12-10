@@ -42,7 +42,7 @@ CU_SOURCES := \
 
 CU_OBJECTS := $(patsubst %.cu,$(BUILD_DIR)/%.o,$(CU_SOURCES))
 
-.PHONY: all clean verify-isa verify-sass run-quick run-full fit-h200-profile calibrate-c550 test-modeler blind-validate-c550 run-c550-suite merge-c550-24gpu build-c550-gap-probes
+.PHONY: all clean verify-isa verify-sass run-quick run-full fit-h200-profile run-b300-quick run-b300-full fit-b300-profile calibrate-c550 test-modeler blind-validate-c550 run-c550-suite merge-c550-24gpu build-c550-gap-probes
 
 all: $(TARGET)
 
@@ -71,6 +71,19 @@ fit-h200-profile:
 	$(PYTHON) -m fitters.h200_profile_fitter \
 		--input profiles/h200_sm90a_profile.json \
 		--output profiles/h200_modeler_profile.json
+
+run-b300-quick: $(TARGET)
+	@mkdir -p profiles
+	./$(TARGET) --suite all --quick --output profiles/b300_quick_profile.json
+
+run-b300-full: $(TARGET)
+	@mkdir -p profiles
+	./$(TARGET) --suite all --output profiles/b300_sm103a_profile.json
+
+fit-b300-profile:
+	$(PYTHON) -m fitters.b300_profile_fitter \
+		--input profiles/b300_sm103a_profile.json \
+		--output profiles/b300_modeler_profile.json
 
 clean:
 	rm -rf $(BUILD_DIR)

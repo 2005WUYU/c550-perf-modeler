@@ -34,15 +34,21 @@ enum class IsaOp : int {
     kCvtF16x2Roundtrip,
     kCvtBf16x2Roundtrip,
     kCvtE4m3x2Roundtrip,
-    kCvtS32F32Roundtrip
+    kCvtS32F32Roundtrip,
+    kCvtE2m1x2Roundtrip
 };
 
 template <IsaOp Op>
 constexpr int latency_insts_per_iter() {
     // kCvtE4m3x2Roundtrip executes 128 x 3 = 384 chained hardware CVT ops
-    // (cvt.e4m3x2.f32 -> cvt.f16x2.e4m3x2 -> cvt.f32.f16). All other ops execute 256 ops.
+    // (cvt.e4m3x2.f32 -> cvt.f16x2.e4m3x2 -> cvt.f32.f16).
+    // kCvtE2m1x2Roundtrip executes 128 x 4 = 512 chained hardware CVT ops
+    // (cvt.e2m1x2.f32 -> cvt.f16x2.e2m1x2 -> 2x cvt.f32.f16). All other ops execute 256 ops.
     if constexpr (Op == IsaOp::kCvtE4m3x2Roundtrip) {
         return 384;
+    }
+    if constexpr (Op == IsaOp::kCvtE2m1x2Roundtrip) {
+        return 512;
     }
     return 256;
 }
@@ -112,6 +118,8 @@ __global__ void probe_isa_latency_kernel(
             CALIB_REP_128(hal::cvt_roundtrip_e4m3x2_3ops(a_f, b_f);)
         } else if constexpr (Op == IsaOp::kCvtS32F32Roundtrip) {
             CALIB_REP_128(hal::cvt_roundtrip_s32_f32_2ops(a_f);)
+        } else if constexpr (Op == IsaOp::kCvtE2m1x2Roundtrip) {
+            CALIB_REP_128(hal::cvt_roundtrip_e2m1x2_3ops(a_f, b_f);)
         }
     }
 
@@ -304,6 +312,17 @@ __global__ void probe_isa_throughput_kernel(
                 r5 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f5));
                 r6 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f6));
                 r7 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f7));
+                f0 += fc; f1 += fc;
+            })
+        } else if constexpr (Op == IsaOp::kCvtE2m1x2Roundtrip) {
+            // 4 x cvt_e2m1x4_from_f32 = 8 cvt.e2m1x2.f32 instructions per rep * 32 reps = 256 insts
+            CALIB_REP_32({
+                uint16_t p0 = hal::cvt_e2m1x4_from_f32(f0, f1, f2, f3);
+                uint16_t p1 = hal::cvt_e2m1x4_from_f32(f4, f5, f6, f7);
+                uint16_t p2 = hal::cvt_e2m1x4_from_f32(f0, f2, f4, f6);
+                uint16_t p3 = hal::cvt_e2m1x4_from_f32(f1, f3, f5, f7);
+                r0 ^= static_cast<uint32_t>(p0) | (static_cast<uint32_t>(p1) << 16);
+                r1 ^= static_cast<uint32_t>(p2) | (static_cast<uint32_t>(p3) << 16);
                 f0 += fc; f1 += fc;
             })
         }
@@ -541,6 +560,9 @@ JsonValue run_single_isa_benchmarks(const DeviceContext& ctx, const BenchmarkCon
     insts["cvt.rn.bf16x2.f32"] = measure_isa_entry<IsaOp::kCvtBf16x2Roundtrip>(ctx, cfg, "cvt.rn.bf16x2.f32", 2, d_clk, d_sink);
     insts["cvt.rn.e4m3x2.f32"] = measure_isa_entry<IsaOp::kCvtE4m3x2Roundtrip>(ctx, cfg, "cvt.rn.e4m3x2.f32", 2, d_clk, d_sink);
     insts["cvt.rni.s32.f32"] = measure_isa_entry<IsaOp::kCvtS32F32Roundtrip>(ctx, cfg, "cvt.rni.s32.f32", 1, d_clk, d_sink);
+    if (ctx.supports_tcgen05()) {
+        insts["cvt.rn.e2m1x2.f32"] = measure_isa_entry<IsaOp::kCvtE2m1x2Roundtrip>(ctx, cfg, "cvt.rn.e2m1x2.f32", 2, d_clk, d_sink);
+    }
 
     // ILP x TLP Saturation Sweep on FP32 FMA (ILP in {1, 2, 4, 8, 16})
     if (cfg.verbose) {

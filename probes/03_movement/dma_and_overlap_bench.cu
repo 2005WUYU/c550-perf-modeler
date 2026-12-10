@@ -86,11 +86,45 @@ __global__ void probe_sm_d2d_copy_kernel(
 __global__ void probe_sustained_tc_compute_kernel(int iters, uint32_t* sink) {
     alignas(1024) __shared__ uint32_t smem_a[1024];
     alignas(1024) __shared__ uint32_t smem_b[2048];
+    __shared__ uint32_t s_tmem_addr;
+    alignas(8) __shared__ uint64_t s_mbar;
     for (uint32_t i = threadIdx.x; i < 1024u; i += blockDim.x) smem_a[i] = 0x3c003c00u;
     for (uint32_t i = threadIdx.x; i < 2048u; i += blockDim.x) smem_b[i] = 0x3c003c00u;
+    if (threadIdx.x == 0u) {
+        s_tmem_addr = 0u;
+        hal::mbarrier_init(hal::cvta_smem_u32(&s_mbar), 1u);
+    }
     hal::cta_barrier();
 
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+    if (hal::wave_id_in_cta() == 0u) hal::tcgen05_alloc_1sm(hal::cvta_smem_u32(&s_tmem_addr), 128u);
+    hal::cta_barrier();
+    const uint32_t tmem_base = s_tmem_addr;
+    const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
+    const uint64_t da = hal::make_tcgen05_smem_desc(smem_a, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint64_t db = hal::make_tcgen05_smem_desc(smem_b, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint32_t idesc = hal::make_tcgen05_instr_desc(1u, 1u, 1u, 128u, 128u);
+    if (threadIdx.x == 0u) {
+        hal::tcgen05_fence_after_thread_sync();
+        #pragma unroll 1
+        for (int i = 0; i < iters; ++i) {
+            CALIB_REP_16(hal::tcgen05_mma_f16_1sm(tmem_base, da, db, idesc, 1);)
+        }
+        hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+        hal::mbarrier_wait_parity(s_mbar_u32, 0u);
+        hal::tcgen05_fence_before_thread_sync();
+    }
+    hal::cta_barrier();
+    uint32_t d_out = 0u;
+    if (hal::wave_id_in_cta() == 0u) {
+        d_out = hal::tcgen05_ld_32x32b_x1(tmem_base);
+        hal::tcgen05_wait_ld();
+    }
+    hal::cta_barrier();
+    if (hal::wave_id_in_cta() == 0u) hal::tcgen05_dealloc_1sm(tmem_base, 128u);
+    hal::prevent_dce_u32(d_out, sink);
+#elif defined(__CUDA_ARCH_FEAT_SM90_ALL)
+    (void)s_tmem_addr; (void)s_mbar;
     const uint64_t da = hal::make_wgmma_smem_desc(smem_a, 16, 128, hal::WgmmaSwizzle::k128B);
     const uint64_t db = hal::make_wgmma_smem_desc(smem_b, 16, 128, hal::WgmmaSwizzle::k128B);
     float d[64];
@@ -109,6 +143,7 @@ __global__ void probe_sustained_tc_compute_kernel(int iters, uint32_t* sink) {
     hal::wgmma_wait<0>();
     hal::prevent_dce_f32(d[0] + d[63], sink);
 #else
+    (void)s_tmem_addr; (void)s_mbar;
     uint32_t a[4] = {0x3f803f80u, 0x3f803f80u, 0x3f803f80u, 0x3f803f80u};
     uint32_t b[2] = {0x3f803f80u, 0x3f803f80u};
     float d[4] = {0.f, 0.f, 0.f, 0.f};
@@ -131,7 +166,14 @@ __global__ void probe_streaming_tc_gemm_kernel(
     uint32_t* sink) {
     alignas(1024) __shared__ uint4 smem_a[256];  // 4 KB
     alignas(1024) __shared__ uint4 smem_b[512];  // 8 KB
+    __shared__ uint32_t s_tmem_addr;
+    alignas(8) __shared__ uint64_t s_mbar;
     const uint32_t tid = threadIdx.x;
+    if (tid == 0u) {
+        s_tmem_addr = 0u;
+        hal::mbarrier_init(hal::cvta_smem_u32(&s_mbar), 1u);
+    }
+    hal::cta_barrier();
 
     float d[64];
     #pragma unroll
@@ -139,7 +181,18 @@ __global__ void probe_streaming_tc_gemm_kernel(
     const uint32_t mma_b[2] = {0x3f803f80u, 0x3f803f80u};
     const uint64_t da = hal::make_wgmma_smem_desc(smem_a, 16, 128, hal::WgmmaSwizzle::k128B);
     const uint64_t db = hal::make_wgmma_smem_desc(smem_b, 16, 128, hal::WgmmaSwizzle::k128B);
-    (void)mma_b; (void)da; (void)db;
+    const uint64_t tc_da = hal::make_tcgen05_smem_desc(smem_a, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint64_t tc_db = hal::make_tcgen05_smem_desc(smem_b, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint32_t tc_idesc = hal::make_tcgen05_instr_desc(1u, 1u, 1u, 128u, 128u);
+    const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
+    (void)mma_b; (void)da; (void)db; (void)tc_da; (void)tc_db; (void)tc_idesc; (void)s_mbar_u32; (void)s_tmem_addr;
+
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+    if (hal::wave_id_in_cta() == 0u) hal::tcgen05_alloc_1sm(hal::cvta_smem_u32(&s_tmem_addr), 128u);
+    hal::cta_barrier();
+    const uint32_t tmem_base = s_tmem_addr;
+    uint32_t tc_phase = 0u;
+#endif
 
     #pragma unroll 1
     for (int t = 0; t < tile_iters; ++t) {
@@ -153,7 +206,15 @@ __global__ void probe_streaming_tc_gemm_kernel(
         }
         hal::cta_barrier();
 
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+        if (tid == 0u) {
+            hal::tcgen05_fence_after_thread_sync();
+            CALIB_REP_8(hal::tcgen05_mma_f16_1sm(tmem_base, tc_da, tc_db, tc_idesc, 1);)
+            hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+        }
+        hal::mbarrier_wait_parity(s_mbar_u32, tc_phase);
+        tc_phase ^= 1u;
+#elif defined(__CUDA_ARCH_FEAT_SM90_ALL)
         hal::wgmma_fence();
         CALIB_REP_8(hal::wgmma_bf16_m64n128k16(d, da, db, 1);)
         hal::wgmma_commit();
@@ -173,10 +234,21 @@ __global__ void probe_streaming_tc_gemm_kernel(
                 make_uint4(hal::bitcast_f32_to_u32(d[0]), hal::bitcast_f32_to_u32(d[1]), tid, 1u));
         }
     }
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+    if (hal::wave_id_in_cta() == 0u) {
+        d[0] += hal::bitcast_u32_to_f32(hal::tcgen05_ld_32x32b_x1(tmem_base));
+        hal::tcgen05_wait_ld();
+    }
+    hal::cta_barrier();
+    if (hal::wave_id_in_cta() == 0u) hal::tcgen05_dealloc_1sm(tmem_base, 128u);
+#endif
     hal::prevent_dce_f32(d[0] + d[63], sink);
 }
 
 double onchip_tc_flops_per_cta_per_iter(const DeviceContext& ctx) {
+    if (ctx.supports_tcgen05()) {
+        return 16.0 * (2.0 * 128.0 * 128.0 * 16.0);
+    }
     if (ctx.is_hopper_sm90()) {
         return 2.0 * 16.0 * (2.0 * 64.0 * 128.0 * 16.0);
     }
@@ -189,6 +261,9 @@ double onchip_tc_flops_per_cta_per_iter(const DeviceContext& ctx) {
 }
 
 double streaming_gemm_flops_per_cta_per_tile(const DeviceContext& ctx) {
+    if (ctx.supports_tcgen05()) {
+        return 8.0 * (2.0 * 128.0 * 128.0 * 16.0);
+    }
     if (ctx.is_hopper_sm90()) {
         // 2 WarpGroups (256 threads) * 8 WGMMAs * (2 * 64 * 128 * 16) = 4,194,304 FLOPs/tile
         return 2.0 * 8.0 * (2.0 * 64.0 * 128.0 * 16.0);

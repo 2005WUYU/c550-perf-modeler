@@ -147,6 +147,7 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
     m.arch_code = ctx.arch_string();
     m.sm_count = ctx.sm_count();
     m.wave_size = ctx.wave_size();
+    m.tmem_per_sm_bytes = static_cast<uint64_t>(ctx.tmem_per_sm_bytes());
     m.l2_total_bytes = static_cast<uint64_t>(ctx.reported_l2_bytes());
     m.burst_sm_clock_mhz = telemetry.max_observed_sm_mhz();
     m.sustained_sm_clock_mhz = telemetry.median_post_sm_mhz();
@@ -282,12 +283,16 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
             add_isa_unit(*isa, "add.s32", "int32_add", "int32_add");
             add_isa_unit(*isa, "mad.lo.s32", "int32_mad_lo", "int32_mad");
             add_isa_unit(*isa, "cvt.rn.e4m3x2.f32", "cvt_e4m3x2_f32", "cvt_fp8");
+            add_isa_unit(*isa, "cvt.rn.e2m1x2.f32", "cvt_e2m1x2_f32", "cvt_fp4");
         }
         if (const auto* sfu = comp->find("sfu_special_functions")) {
             if (const auto* hw = sfu->find("hardware_approx_mufu")) {
                 add_isa_unit(*hw, "ex2.approx.ftz.f32", nullptr, "sfu_ex2");
+                add_isa_unit(*hw, "ex2.approx.f16x2", nullptr, "sfu_ex2_f16x2");
+                add_isa_unit(*hw, "ex2.approx.ftz.bf16x2", nullptr, "sfu_ex2_bf16x2");
                 add_isa_unit(*hw, "rsqrt.approx.ftz.f32", nullptr, "sfu_rsqrt");
                 add_isa_unit(*hw, "tanh.approx.f32", nullptr, "sfu_tanh");
+                add_isa_unit(*hw, "tanh.approx.bf16x2", nullptr, "sfu_tanh_bf16x2");
             }
         }
         if (const auto* tc = comp->find("tensor_core")) {
@@ -325,6 +330,31 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                 add_wg("m64n256k32.f32.e4m3.e4m3", "wgmma_fp8_e4m3_n256");
                 add_wg("m64n128k32.s32.s8.s8", "wgmma_int8_n128");
             }
+            if (const auto* tc5 = tc->find("blackwell_tcgen05")) {
+                auto add_tc5 = [&](const char* k, const std::string& id) {
+                    if (const auto* u = tc5->find(k)) {
+                        CalibratedUnitEntry e{};
+                        e.unit_name = id;
+                        if (const auto* l = u->find("single_group_drain_cycles")) e.true_latency_cycles = l->as_double();
+                        if (const auto* p = u->find("pipelined_ops_per_cycle_per_sm")) e.peak_ops_per_cycle_per_sm = p->as_double();
+                        if (const auto* f = u->find("full_chip_sustained_tflops_or_tops")) e.full_chip_sustained_tops = f->as_double();
+                        m.compute_units[id] = e;
+                    }
+                };
+                add_tc5("1sm_m128n128k16.f32.bf16.bf16", "tcgen05_1sm_bf16_n128");
+                add_tc5("1sm_m128n256k16.f32.bf16.bf16", "tcgen05_1sm_bf16_n256");
+                add_tc5("1sm_m128n256k16.f32.f16.f16", "tcgen05_1sm_fp16_n256");
+                add_tc5("1sm_m128n128k8.f32.tf32.tf32", "tcgen05_1sm_tf32_n128");
+                add_tc5("1sm_m128n256k32.f32.e4m3.e4m3", "tcgen05_1sm_fp8_n256");
+                add_tc5("1sm_m128n256k64.f32.nvfp4.e2m1", "tcgen05_1sm_nvfp4_n256");
+                add_tc5("1sm_m128n128k32.s32.s8.s8", "tcgen05_1sm_int8_n128");
+                add_tc5("2sm_m256n256k16.f32.bf16.bf16", "tcgen05_2sm_bf16_n256");
+                add_tc5("2sm_m256n256k16.f32.f16.f16", "tcgen05_2sm_fp16_n256");
+                add_tc5("2sm_m256n128k8.f32.tf32.tf32", "tcgen05_2sm_tf32_n128");
+                add_tc5("2sm_m256n256k32.f32.e4m3.e4m3", "tcgen05_2sm_fp8_n256");
+                add_tc5("2sm_m256n256k64.f32.nvfp4.e2m1", "tcgen05_2sm_nvfp4_n256");
+                add_tc5("2sm_m256n128k32.s32.s8.s8", "tcgen05_2sm_int8_n128");
+            }
         }
 
         if (const auto* conc = comp->find("pipeline_concurrency_matrix")) {
@@ -349,12 +379,23 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                     }
                 }
             }
+            if (const auto* tc5o = conc->find("blackwell_tcgen05_overlap")) {
+                for (const auto& kv : tc5o->as_object()) {
+                    if (const auto* eta = kv.second.find("concurrency_efficiency_eta")) {
+                        m.co_issue_eta_cross_wave[kv.first] = eta->as_double();
+                    }
+                }
+            }
         }
 
         if (const auto* roof = comp->find("empirical_roofline")) {
             if (const auto* hbm_t = roof->find("hbm_cold_tier")) {
-                const JsonValue* ref_curve = hbm_t->find("hopper_wgmma_bf16");
-                std::string ref_name = "compute.empirical_roofline.hbm_cold_tier.hopper_wgmma_bf16";
+                const JsonValue* ref_curve = hbm_t->find("blackwell_tcgen05_bf16");
+                std::string ref_name = "compute.empirical_roofline.hbm_cold_tier.blackwell_tcgen05_bf16";
+                if (!ref_curve) {
+                    ref_curve = hbm_t->find("hopper_wgmma_bf16");
+                    ref_name = "compute.empirical_roofline.hbm_cold_tier.hopper_wgmma_bf16";
+                }
                 if (!ref_curve) {
                     ref_curve = hbm_t->find("fp32_fma");
                     ref_name = "compute.empirical_roofline.hbm_cold_tier.fp32_fma";
@@ -382,6 +423,15 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
             if (const auto* wcmp = intra->find("global_to_shared_width_comparison")) {
                 if (const auto* cg = wcmp->find("cp_async_cg_bypass_l1_16B_gbps")) {
                     m.cp_async_peak_g2s_gbps = cg->as_double();
+                }
+            }
+            if (const auto* tmem = intra->find("blackwell_tmem_and_clc_movement")) {
+                const double sm_ghz = std::max(0.5, m.sustained_sm_clock_mhz * 1e-3);
+                if (const auto* ld = tmem->find("tmem_ld_32x32b_x16_bytes_per_cycle_sm")) {
+                    m.tmem_ld_peak_gbps = ld->as_double() * m.sm_count * sm_ghz;
+                }
+                if (const auto* cp = tmem->find("tmem_cp_32x128b_warpx4_bytes_per_cycle_sm")) {
+                    m.tmem_cp_peak_gbps = cp->as_double() * m.sm_count * sm_ghz;
                 }
             }
         }

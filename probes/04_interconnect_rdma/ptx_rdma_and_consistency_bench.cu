@@ -453,9 +453,13 @@ JsonValue run_ptx_rdma_and_consistency_benchmarks(
         coh["optimal_vs_naive_acquire_speedup"] =
             (cyc_flag_acq_plus_cg > 1e-6) ? (cyc_per_word_acq / cyc_flag_acq_plus_cg) : 1.0;
 
-        if (ctx.is_hopper_sm90()) {
-            coh["hopper_flag_acquire_sys_plus_proxy_fence_tma_cycles"] =
+        if (ctx.supports_tma()) {
+            coh["tma_flag_acquire_sys_plus_proxy_fence_cycles"] =
                 measure_idiom_cyc(std::integral_constant<int, 3>{});
+            if (ctx.is_hopper_sm90()) {
+                coh["hopper_flag_acquire_sys_plus_proxy_fence_tma_cycles"] =
+                    *coh.find("tma_flag_acquire_sys_plus_proxy_fence_cycles");
+            }
         } else if (ctx.sm_count() < 0) {
             probe_rdma_receiver_coherence_idiom_kernel<3><<<1, 128>>>(
                 nullptr, nullptr, 0, 0, nullptr, nullptr);

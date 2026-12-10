@@ -19,7 +19,10 @@ enum class SfuOp : int {
     kRsqrtApprox,
     kRcpApprox,
     kTanhF32Approx,
-    kTanhF16x2Approx
+    kTanhF16x2Approx,
+    kEx2F16x2Approx,
+    kEx2Bf16x2Approx,
+    kTanhBf16x2Approx
 };
 
 // Numerically stable finite-fixed-point dependent chains for SFU True Latency.
@@ -66,6 +69,13 @@ __global__ void probe_sfu_latency_kernel(
             CALIB_REP_256(x = hal::sfu_tanh_f32(x);)
         } else if constexpr (Op == SfuOp::kTanhF16x2Approx) {
             CALIB_REP_256(h2 = hal::sfu_tanh_f16x2(h2);)
+        } else if constexpr (Op == SfuOp::kEx2F16x2Approx) {
+            // Mask output to [0.5, 1.0) so 256 chained ex2 ops stay finite without NaN/Inf.
+            CALIB_REP_256(h2 = (hal::sfu_ex2_f16x2(h2) & 0x03ff03ffu) | 0x38003800u;)
+        } else if constexpr (Op == SfuOp::kEx2Bf16x2Approx) {
+            CALIB_REP_256(h2 = (hal::sfu_ex2_bf16x2(h2) & 0x007f007fu) | 0x3f003f00u;)
+        } else if constexpr (Op == SfuOp::kTanhBf16x2Approx) {
+            CALIB_REP_256(h2 = hal::sfu_tanh_bf16x2(h2);)
         }
     }
 
@@ -90,6 +100,9 @@ enum class SfuTputMode : int {
     kPtxRcp,
     kPtxTanhF32,
     kPtxTanhF16x2,
+    kPtxEx2F16x2,
+    kPtxEx2Bf16x2,
+    kPtxTanhBf16x2,
     kIeeeExpf,
     kIeeeLog2f,
     kIeeeSinf,
@@ -109,8 +122,10 @@ __global__ void probe_sfu_throughput_kernel(
     float y0 = 0.f, y1 = 0.f, y2 = 0.f, y3 = 0.f;
     float y4 = 0.f, y5 = 0.f, y6 = 0.f, y7 = 0.f;
 
-    uint32_t h0 = 0x38003800u + tid, h1 = h0 + 1u, h2 = h0 + 2u, h3 = h0 + 3u;
+    uint32_t h0 = 0x38003800u + (tid & 0x3fu), h1 = h0 + 1u, h2 = h0 + 2u, h3 = h0 + 3u;
     uint32_t h4 = h0 + 4u, h5 = h0 + 5u, h6 = h0 + 6u, h7 = h0 + 7u;
+    uint32_t b0 = 0x3f003f00u + (tid & 0x3fu), b1 = b0 + 1u, b2 = b0 + 2u, b3 = b0 + 3u;
+    uint32_t b4 = b0 + 4u, b5 = b0 + 5u, b6 = b0 + 6u, b7 = b0 + 7u;
     uint32_t hy0 = 0, hy1 = 0, hy2 = 0, hy3 = 0, hy4 = 0, hy5 = 0, hy6 = 0, hy7 = 0;
 
     hal::cta_barrier();
@@ -185,6 +200,33 @@ __global__ void probe_sfu_throughput_kernel(
                 h0 ^= (hy7 & 1u); h1 ^= (hy0 & 1u); h2 ^= (hy1 & 1u); h3 ^= (hy2 & 1u);
                 h4 ^= (hy3 & 1u); h5 ^= (hy4 & 1u); h6 ^= (hy5 & 1u); h7 ^= (hy6 & 1u);
             })
+        } else if constexpr (Mode == SfuTputMode::kPtxEx2F16x2) {
+            CALIB_REP_32({
+                hy0 = hal::sfu_ex2_f16x2(h0); hy1 = hal::sfu_ex2_f16x2(h1);
+                hy2 = hal::sfu_ex2_f16x2(h2); hy3 = hal::sfu_ex2_f16x2(h3);
+                hy4 = hal::sfu_ex2_f16x2(h4); hy5 = hal::sfu_ex2_f16x2(h5);
+                hy6 = hal::sfu_ex2_f16x2(h6); hy7 = hal::sfu_ex2_f16x2(h7);
+                h0 ^= (hy7 & 1u); h1 ^= (hy0 & 1u); h2 ^= (hy1 & 1u); h3 ^= (hy2 & 1u);
+                h4 ^= (hy3 & 1u); h5 ^= (hy4 & 1u); h6 ^= (hy5 & 1u); h7 ^= (hy6 & 1u);
+            })
+        } else if constexpr (Mode == SfuTputMode::kPtxEx2Bf16x2) {
+            CALIB_REP_32({
+                hy0 = hal::sfu_ex2_bf16x2(b0); hy1 = hal::sfu_ex2_bf16x2(b1);
+                hy2 = hal::sfu_ex2_bf16x2(b2); hy3 = hal::sfu_ex2_bf16x2(b3);
+                hy4 = hal::sfu_ex2_bf16x2(b4); hy5 = hal::sfu_ex2_bf16x2(b5);
+                hy6 = hal::sfu_ex2_bf16x2(b6); hy7 = hal::sfu_ex2_bf16x2(b7);
+                b0 ^= (hy7 & 1u); b1 ^= (hy0 & 1u); b2 ^= (hy1 & 1u); b3 ^= (hy2 & 1u);
+                b4 ^= (hy3 & 1u); b5 ^= (hy4 & 1u); b6 ^= (hy5 & 1u); b7 ^= (hy6 & 1u);
+            })
+        } else if constexpr (Mode == SfuTputMode::kPtxTanhBf16x2) {
+            CALIB_REP_32({
+                hy0 = hal::sfu_tanh_bf16x2(b0); hy1 = hal::sfu_tanh_bf16x2(b1);
+                hy2 = hal::sfu_tanh_bf16x2(b2); hy3 = hal::sfu_tanh_bf16x2(b3);
+                hy4 = hal::sfu_tanh_bf16x2(b4); hy5 = hal::sfu_tanh_bf16x2(b5);
+                hy6 = hal::sfu_tanh_bf16x2(b6); hy7 = hal::sfu_tanh_bf16x2(b7);
+                b0 ^= (hy7 & 1u); b1 ^= (hy0 & 1u); b2 ^= (hy1 & 1u); b3 ^= (hy2 & 1u);
+                b4 ^= (hy3 & 1u); b5 ^= (hy4 & 1u); b6 ^= (hy5 & 1u); b7 ^= (hy6 & 1u);
+            })
         } else if constexpr (Mode == SfuTputMode::kIeeeExpf) {
             CALIB_REP_16({
                 y0 = expf(x0); y1 = expf(x1); y2 = expf(x2); y3 = expf(x3);
@@ -230,6 +272,7 @@ __global__ void probe_sfu_throughput_kernel(
                            y0 + y1 + y2 + y3 + y4 + y5 + y6 + y7 +
                            x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7) ^
                        h0 ^ h1 ^ h2 ^ h3 ^ h4 ^ h5 ^ h6 ^ h7 ^
+                       b0 ^ b1 ^ b2 ^ b3 ^ b4 ^ b5 ^ b6 ^ b7 ^
                        hy0 ^ hy1 ^ hy2 ^ hy3 ^ hy4 ^ hy5 ^ hy6 ^ hy7;
     hal::prevent_dce_u32(out_mix, sink);
 
@@ -341,6 +384,33 @@ JsonValue run_sfu_benchmarks(const DeviceContext& ctx, const BenchmarkConfig& cf
         tput_tanh_f16x2_inst * 2.0);
     j_tanh_f16x2["peak_insts_per_cycle_per_sm"] = tput_tanh_f16x2_inst;
     hw["tanh.approx.f16x2"] = std::move(j_tanh_f16x2);
+
+    if (!CALIB_BACKEND_METAX_MACA && ctx.prop.major >= 8) {
+        const double tput_ex2_f16x2_inst =
+            measure_sfu_tput_per_sm<SfuTputMode::kPtxEx2F16x2>(0.5f, 256.0, cfg, d_clk, d_sink);
+        JsonValue j_ex2_f16x2 = make_hw_entry(
+            measure_sfu_lat<SfuOp::kEx2F16x2Approx>(0.5f, cfg, d_clk, d_sink),
+            tput_ex2_f16x2_inst * 2.0);
+        j_ex2_f16x2["peak_insts_per_cycle_per_sm"] = tput_ex2_f16x2_inst;
+        hw["ex2.approx.f16x2"] = std::move(j_ex2_f16x2);
+    }
+    if (!CALIB_BACKEND_METAX_MACA && ctx.prop.major >= 9) {
+        const double tput_ex2_bf16x2_inst =
+            measure_sfu_tput_per_sm<SfuTputMode::kPtxEx2Bf16x2>(0.5f, 256.0, cfg, d_clk, d_sink);
+        JsonValue j_ex2_bf16x2 = make_hw_entry(
+            measure_sfu_lat<SfuOp::kEx2Bf16x2Approx>(0.5f, cfg, d_clk, d_sink),
+            tput_ex2_bf16x2_inst * 2.0);
+        j_ex2_bf16x2["peak_insts_per_cycle_per_sm"] = tput_ex2_bf16x2_inst;
+        hw["ex2.approx.ftz.bf16x2"] = std::move(j_ex2_bf16x2);
+
+        const double tput_tanh_bf16x2_inst =
+            measure_sfu_tput_per_sm<SfuTputMode::kPtxTanhBf16x2>(0.5f, 256.0, cfg, d_clk, d_sink);
+        JsonValue j_tanh_bf16x2 = make_hw_entry(
+            measure_sfu_lat<SfuOp::kTanhBf16x2Approx>(0.5f, cfg, d_clk, d_sink),
+            tput_tanh_bf16x2_inst * 2.0);
+        j_tanh_bf16x2["peak_insts_per_cycle_per_sm"] = tput_tanh_bf16x2_inst;
+        hw["tanh.approx.bf16x2"] = std::move(j_tanh_bf16x2);
+    }
 
     out["hardware_approx_mufu"] = std::move(hw);
 

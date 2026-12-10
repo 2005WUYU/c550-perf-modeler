@@ -107,10 +107,13 @@ __global__ void persistent_streaming_tc_gemm_stress_kernel(
     alignas(1024) __shared__ uint4 smem_a[256];  // 4 KB
     alignas(1024) __shared__ uint4 smem_b[512];  // 8 KB
     __shared__ uint32_t s_stop;
+    __shared__ uint32_t s_tmem_addr;
+    alignas(8) __shared__ uint64_t s_mbar;
 
     const uint32_t tid = threadIdx.x;
     if (tid == 0) {
         s_stop = 0u;
+        s_tmem_addr = 0u;
         (void)hal::atom_acq_rel_gpu_add_u32(&ctrl->ready_blocks, 1u);
     }
     hal::cta_barrier();
@@ -122,7 +125,19 @@ __global__ void persistent_streaming_tc_gemm_stress_kernel(
     uint32_t mma_b[2] = {0x3f803f80u, 0x3f803f80u};
     const uint64_t da = hal::make_wgmma_smem_desc(smem_a, 16, 128, hal::WgmmaSwizzle::k128B);
     const uint64_t db = hal::make_wgmma_smem_desc(smem_b, 16, 128, hal::WgmmaSwizzle::k128B);
-    (void)mma_b; (void)da; (void)db;
+    const uint64_t tc_da = hal::make_tcgen05_smem_desc(smem_a, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint64_t tc_db = hal::make_tcgen05_smem_desc(smem_b, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint32_t tc_idesc = hal::make_tcgen05_instr_desc(1u, 1u, 1u, 128u, 128u);
+    const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
+    (void)mma_b; (void)da; (void)db; (void)tc_da; (void)tc_db; (void)tc_idesc; (void)s_mbar_u32; (void)s_tmem_addr;
+
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+    if (tid == 0) hal::mbarrier_init(s_mbar_u32, 1u);
+    if (tid < 32u) hal::tcgen05_alloc_1sm(hal::cvta_smem_u32(&s_tmem_addr), 128u);
+    hal::cta_barrier();
+    const uint32_t tmem_base = s_tmem_addr;
+    uint32_t mbar_phase = 0u;
+#endif
 
     const uint64_t t_start = (tid == 0) ? hal::read_globaltimer() : 0ull;
     uint64_t tiles_done = 0;
@@ -144,7 +159,15 @@ __global__ void persistent_streaming_tc_gemm_stress_kernel(
         }
         hal::cta_barrier();
 
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+        if (tid == 0) {
+            hal::tcgen05_fence_after_thread_sync();
+            CALIB_REP_8(hal::tcgen05_mma_f16_1sm(tmem_base, tc_da, tc_db, tc_idesc, 1);)
+            hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+        }
+        hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
+        mbar_phase ^= 1u;
+#elif defined(__CUDA_ARCH_FEAT_SM90_ALL)
         hal::wgmma_fence();
         CALIB_REP_8(hal::wgmma_bf16_m64n128k16(d64, da, db, 1);)
         hal::wgmma_commit();
@@ -158,10 +181,20 @@ __global__ void persistent_streaming_tc_gemm_stress_kernel(
         ++tiles_done;
     }
 
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+    if (tid == 0) d64[0] += hal::bitcast_u32_to_f32(hal::tcgen05_ld_32x32b_x1(tmem_base));
+    hal::tcgen05_wait_ld();
+    hal::cta_barrier();
+    if (tid < 32u) hal::tcgen05_dealloc_1sm(tmem_base, 128u);
+#endif
+
     const uint64_t t_end = (tid == 0) ? hal::read_globaltimer() : 0ull;
     if (tid == 0) {
         const uint64_t cta_bytes = tiles_done * 12288ull;
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+        // 8 tcgen05 UMMA * (2 * 128 * 128 * 16) = 4,194,304 FLOPs per tile
+        const uint64_t flops_per_tile = 8ull * (2ull * 128ull * 128ull * 16ull);
+#elif defined(__CUDA_ARCH_FEAT_SM90_ALL)
         // 2 WarpGroups (256 threads) * 8 WGMMAs * (2 * 64 * 128 * 16) = 4,194,304 FLOPs per tile
         const uint64_t flops_per_tile = (blockDim.x / 128u) * 8ull * (2ull * 64ull * 128ull * 16ull);
 #else

@@ -97,6 +97,7 @@ struct CalibratedModelSummary {
     int sm_count = 0;
     int wave_size = 32;
     uint64_t l1_capacity_bytes = 0;
+    uint64_t tmem_per_sm_bytes = 0;
     uint64_t l2_local_partition_bytes = 0;
     uint64_t l2_total_bytes = 0;
     double l1_hit_cycles = 0.0;
@@ -116,6 +117,8 @@ struct CalibratedModelSummary {
     double inflight_bytes_per_wave_base = 512.0;
     double tma_peak_g2s_gbps = 0.0;
     double cp_async_peak_g2s_gbps = 0.0;
+    double tmem_ld_peak_gbps = 0.0;
+    double tmem_cp_peak_gbps = 0.0;
     double single_hotspot_atomic_gops = 0.0;
     double distributed_atomic_peak_gops = 0.0;
     std::map<std::string, CalibratedUnitEntry> compute_units;
@@ -140,6 +143,7 @@ struct CalibratedModelSummary {
         s0["sm_count"] = sm_count;
         s0["wave_size"] = wave_size;
         s0["l1_capacity_bytes"] = l1_capacity_bytes;
+        s0["tmem_per_sm_bytes"] = tmem_per_sm_bytes;
         s0["l2_local_partition_bytes"] = l2_local_partition_bytes;
         s0["l2_total_bytes"] = l2_total_bytes;
         s0["l1_hit_cycles"] = l1_hit_cycles;
@@ -160,6 +164,8 @@ struct CalibratedModelSummary {
         s1["inflight_bytes_per_wave_base"] = inflight_bytes_per_wave_base;
         s1["tma_peak_g2s_gbps"] = tma_peak_g2s_gbps;
         s1["cp_async_peak_g2s_gbps"] = cp_async_peak_g2s_gbps;
+        s1["tmem_ld_peak_gbps"] = tmem_ld_peak_gbps;
+        s1["tmem_cp_peak_gbps"] = tmem_cp_peak_gbps;
         s1["single_hotspot_atomic_gops"] = single_hotspot_atomic_gops;
         s1["distributed_atomic_peak_gops"] = distributed_atomic_peak_gops;
 
@@ -204,6 +210,7 @@ struct CalibratedModelSummary {
             if (const auto* p = s0->find("sm_count")) m.sm_count = static_cast<int>(p->as_int64());
             if (const auto* p = s0->find("wave_size")) m.wave_size = static_cast<int>(p->as_int64(32));
             if (const auto* p = s0->find("l1_capacity_bytes")) m.l1_capacity_bytes = p->as_uint64();
+            if (const auto* p = s0->find("tmem_per_sm_bytes")) m.tmem_per_sm_bytes = p->as_uint64();
             if (const auto* p = s0->find("l2_local_partition_bytes")) m.l2_local_partition_bytes = p->as_uint64();
             if (const auto* p = s0->find("l2_total_bytes")) m.l2_total_bytes = p->as_uint64();
             if (const auto* p = s0->find("l1_hit_cycles")) m.l1_hit_cycles = p->as_double();
@@ -223,6 +230,8 @@ struct CalibratedModelSummary {
             if (const auto* p = s1->find("inflight_bytes_per_wave_base")) m.inflight_bytes_per_wave_base = p->as_double(512.0);
             if (const auto* p = s1->find("tma_peak_g2s_gbps")) m.tma_peak_g2s_gbps = p->as_double();
             if (const auto* p = s1->find("cp_async_peak_g2s_gbps")) m.cp_async_peak_g2s_gbps = p->as_double();
+            if (const auto* p = s1->find("tmem_ld_peak_gbps")) m.tmem_ld_peak_gbps = p->as_double();
+            if (const auto* p = s1->find("tmem_cp_peak_gbps")) m.tmem_cp_peak_gbps = p->as_double();
             if (const auto* p = s1->find("single_hotspot_atomic_gops")) m.single_hotspot_atomic_gops = p->as_double();
             if (const auto* p = s1->find("distributed_atomic_peak_gops")) m.distributed_atomic_peak_gops = p->as_double();
             if (const auto* uobj = s1->find("compute_units")) {

@@ -256,7 +256,7 @@ JsonValue run_fences_and_orderings_benchmarks(
     fences["fence.sc.gpu"] = measure_fence(std::integral_constant<FenceKind, FenceKind::kFenceScGpu>{});
     fences["fence.sc.sys"] = measure_fence(std::integral_constant<FenceKind, FenceKind::kFenceScSys>{});
 
-    if (ctx.is_hopper_sm90()) {
+    if (ctx.supports_cluster_dsmem()) {
         fences["fence.acq_rel.cluster"] =
             measure_fence(std::integral_constant<FenceKind, FenceKind::kFenceAcqRelCluster>{});
         fences["fence.sc.cluster"] =
@@ -364,7 +364,7 @@ JsonValue run_fences_and_orderings_benchmarks(
     ord_bw["ld.acquire.cta_gbps"] = measure_ord_bw(std::integral_constant<OrderedMemOp, OrderedMemOp::kLdAcquireCta>{});
     ord_bw["ld.acquire.gpu_gbps"] = measure_ord_bw(std::integral_constant<OrderedMemOp, OrderedMemOp::kLdAcquireGpu>{});
     ord_bw["ld.acquire.sys_gbps"] = measure_ord_bw(std::integral_constant<OrderedMemOp, OrderedMemOp::kLdAcquireSys>{});
-    if (ctx.is_hopper_sm90()) {
+    if (ctx.supports_cluster_dsmem()) {
         ord_bw["ld.relaxed.cluster_gbps"] =
             measure_ord_bw(std::integral_constant<OrderedMemOp, OrderedMemOp::kLdRelaxedCluster>{});
         ord_bw["ld.acquire.cluster_gbps"] =

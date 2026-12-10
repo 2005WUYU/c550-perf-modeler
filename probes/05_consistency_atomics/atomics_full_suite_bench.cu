@@ -396,7 +396,7 @@ JsonValue run_atomics_full_suite_benchmarks(
     s1["red.global.add.f32"] = measure_single(std::integral_constant<SingleAtomicKind, SingleAtomicKind::kRedAddF32>{});
     s1["atom.global.add.f16x2"] = measure_single(std::integral_constant<SingleAtomicKind, SingleAtomicKind::kAtomAddF16x2>{});
     s1["red.global.add.f16x2"] = measure_single(std::integral_constant<SingleAtomicKind, SingleAtomicKind::kRedAddF16x2>{});
-    if (ctx.is_hopper_sm90()) {
+    if (ctx.is_hopper_sm90() || ctx.supports_tcgen05()) {
         s1["atom.global.add.bf16x2"] = measure_single(std::integral_constant<SingleAtomicKind, SingleAtomicKind::kAtomAddBf16x2>{});
         s1["red.global.add.bf16x2"] = measure_single(std::integral_constant<SingleAtomicKind, SingleAtomicKind::kRedAddBf16x2>{});
     } else if (ctx.sm_count() < 0) {
@@ -453,7 +453,7 @@ JsonValue run_atomics_full_suite_benchmarks(
     s2["atom.add.f32"] = make_conc_entry(std::integral_constant<ConcurrentAtomicOp, ConcurrentAtomicOp::kAtomAddF32>{});
     s2["red.add.f32"] = make_conc_entry(std::integral_constant<ConcurrentAtomicOp, ConcurrentAtomicOp::kRedAddF32>{});
     s2["red.add.f16x2_instructions"] = make_conc_entry(std::integral_constant<ConcurrentAtomicOp, ConcurrentAtomicOp::kRedAddF16x2>{});
-    if (ctx.is_hopper_sm90()) {
+    if (ctx.is_hopper_sm90() || ctx.supports_tcgen05()) {
         s2["red.add.bf16x2_instructions"] = make_conc_entry(std::integral_constant<ConcurrentAtomicOp, ConcurrentAtomicOp::kRedAddBf16x2>{});
     } else if (ctx.sm_count() < 0) {
         (void)make_conc_entry(std::integral_constant<ConcurrentAtomicOp, ConcurrentAtomicOp::kRedAddBf16x2>{});
@@ -674,28 +674,28 @@ JsonValue run_atomics_full_suite_benchmarks(
     using Spec = hal::ScopedAtomicSpec;
     JsonValue s4 = JsonValue::object();
     s4["atom.relaxed.cta"] = measure_scope_spec(std::integral_constant<Spec, Spec::kAtom_Relaxed_Cta>{});
-    if (ctx.is_hopper_sm90() || ctx.sm_count() < 0) {
+    if (ctx.supports_cluster_dsmem() || ctx.sm_count() < 0) {
         s4["atom.relaxed.cluster"] = measure_scope_spec(std::integral_constant<Spec, Spec::kAtom_Relaxed_Cluster>{});
     }
     s4["atom.relaxed.gpu"] = measure_scope_spec(std::integral_constant<Spec, Spec::kAtom_Relaxed_Gpu>{});
     s4["atom.relaxed.sys"] = measure_scope_spec(std::integral_constant<Spec, Spec::kAtom_Relaxed_Sys>{});
 
     s4["atom.acq_rel.cta"] = measure_scope_spec(std::integral_constant<Spec, Spec::kAtom_AcqRel_Cta>{});
-    if (ctx.is_hopper_sm90() || ctx.sm_count() < 0) {
+    if (ctx.supports_cluster_dsmem() || ctx.sm_count() < 0) {
         s4["atom.acq_rel.cluster"] = measure_scope_spec(std::integral_constant<Spec, Spec::kAtom_AcqRel_Cluster>{});
     }
     s4["atom.acq_rel.gpu"] = measure_scope_spec(std::integral_constant<Spec, Spec::kAtom_AcqRel_Gpu>{});
     s4["atom.acq_rel.sys"] = measure_scope_spec(std::integral_constant<Spec, Spec::kAtom_AcqRel_Sys>{});
 
     s4["red.relaxed.cta"] = measure_scope_spec(std::integral_constant<Spec, Spec::kRed_Relaxed_Cta>{});
-    if (ctx.is_hopper_sm90() || ctx.sm_count() < 0) {
+    if (ctx.supports_cluster_dsmem() || ctx.sm_count() < 0) {
         s4["red.relaxed.cluster"] = measure_scope_spec(std::integral_constant<Spec, Spec::kRed_Relaxed_Cluster>{});
     }
     s4["red.relaxed.gpu"] = measure_scope_spec(std::integral_constant<Spec, Spec::kRed_Relaxed_Gpu>{});
     s4["red.relaxed.sys"] = measure_scope_spec(std::integral_constant<Spec, Spec::kRed_Relaxed_Sys>{});
 
     s4["red.release.cta"] = measure_scope_spec(std::integral_constant<Spec, Spec::kRed_Release_Cta>{});
-    if (ctx.is_hopper_sm90() || ctx.sm_count() < 0) {
+    if (ctx.supports_cluster_dsmem() || ctx.sm_count() < 0) {
         s4["red.release.cluster"] = measure_scope_spec(std::integral_constant<Spec, Spec::kRed_Release_Cluster>{});
     }
     s4["red.release.gpu"] = measure_scope_spec(std::integral_constant<Spec, Spec::kRed_Release_Gpu>{});

@@ -307,6 +307,133 @@ __global__ void probe_wgmma_warpgroup_overlap_kernel(
     }
 }
 
+enum class Tcgen05OverlapAux : int {
+    kSfuEx2F32 = 0,
+    kSfuEx2Bf16x2,
+    kFp32Fma,
+    kCvtFp4,
+    kTmemLd
+};
+
+template <Tcgen05OverlapAux Aux, int RunMode>
+__global__ __launch_bounds__(256, 1)
+void probe_tcgen05_tmem_overlap_kernel(
+    int iters, float seed_f, uint64_t* out_cycles, uint32_t* sink) {
+    alignas(1024) __shared__ uint32_t smem_a[1024];  // 4 KB
+    alignas(1024) __shared__ uint32_t smem_b[2048];  // 8 KB
+    __shared__ uint32_t s_tmem_addr;
+    alignas(8) __shared__ uint64_t s_mbar;
+
+    const uint32_t tid = threadIdx.x;
+    for (uint32_t idx = tid; idx < 1024u; idx += blockDim.x) smem_a[idx] = 0x3c003c00u;
+    for (uint32_t idx = tid; idx < 2048u; idx += blockDim.x) smem_b[idx] = 0x3c003c00u;
+    if (tid == 0u) {
+        s_tmem_addr = 0u;
+        hal::mbarrier_init(hal::cvta_smem_u32(&s_mbar), 1u);
+    }
+    hal::cta_barrier();
+
+    if (hal::wave_id_in_cta() == 0u) {
+        hal::tcgen05_alloc_1sm(hal::cvta_smem_u32(&s_tmem_addr), 256u);
+    }
+    hal::cta_barrier();
+
+    const uint32_t tmem_base = s_tmem_addr;
+    const uint32_t tmem_epilogue = tmem_base + 128u;  // Disjoint TMEM column range [128..256)
+    const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
+    const uint64_t desc_a = hal::make_tcgen05_smem_desc(smem_a, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint64_t desc_b = hal::make_tcgen05_smem_desc(smem_b, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint32_t idesc = hal::make_tcgen05_instr_desc(1u, 1u, 1u, 128u, 128u);
+
+    float f0 = seed_f + static_cast<float>(tid) * 1e-6f, f1 = f0 + 0.1f, f2 = f0 + 0.2f, f3 = f0 + 0.3f;
+    uint32_t b0 = 0x3f003f00u + (tid & 0x3fu), b1 = b0 + 1u, b2 = b0 + 2u, b3 = b0 + 3u;
+    uint32_t r_acc = 0u;
+    uint32_t tm_out[4] = {1u, 2u, 3u, 4u};
+    uint32_t mbar_phase = 0u;
+
+    hal::cta_barrier();
+    const uint64_t start_clk = hal::read_clock64();
+
+    if (tid < 128u) {
+        if constexpr (RunMode == 0 || RunMode == 2) {
+            if (tid == 0u) {
+                hal::tcgen05_fence_after_thread_sync();
+                #pragma unroll 1
+                for (int i = 0; i < iters; ++i) {
+                    CALIB_REP_16({
+                        hal::tcgen05_mma_f16_1sm(tmem_base, desc_a, desc_b, idesc, 1);
+                    })
+                    hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+                    hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
+                    mbar_phase ^= 1u;
+                }
+                hal::tcgen05_fence_before_thread_sync();
+            }
+        }
+    } else {
+        if constexpr (RunMode == 1 || RunMode == 2) {
+            #pragma unroll 1
+            for (int i = 0; i < iters; ++i) {
+                if constexpr (Aux == Tcgen05OverlapAux::kSfuEx2F32) {
+                    CALIB_REP_16({
+                        const float s0 = hal::sfu_ex2(f0);
+                        const float s1 = hal::sfu_ex2(f1);
+                        const float s2 = hal::sfu_ex2(f2);
+                        const float s3 = hal::sfu_ex2(f3);
+                        f0 += 1e-7f * s3; f1 += 1e-7f * s0; f2 += 1e-7f * s1; f3 += 1e-7f * s2;
+                    })
+                } else if constexpr (Aux == Tcgen05OverlapAux::kSfuEx2Bf16x2) {
+                    CALIB_REP_16({
+                        const uint32_t y0 = hal::sfu_ex2_bf16x2(b0);
+                        const uint32_t y1 = hal::sfu_ex2_bf16x2(b1);
+                        const uint32_t y2 = hal::sfu_ex2_bf16x2(b2);
+                        const uint32_t y3 = hal::sfu_ex2_bf16x2(b3);
+                        b0 ^= (y3 & 1u); b1 ^= (y0 & 1u); b2 ^= (y1 & 1u); b3 ^= (y2 & 1u);
+                    })
+                } else if constexpr (Aux == Tcgen05OverlapAux::kFp32Fma) {
+                    CALIB_REP_64({
+                        hal::alu_fp32_fma_imm(f0, seed_f);
+                        hal::alu_fp32_fma_imm(f1, seed_f);
+                        hal::alu_fp32_fma_imm(f2, seed_f);
+                        hal::alu_fp32_fma_imm(f3, seed_f);
+                    })
+                } else if constexpr (Aux == Tcgen05OverlapAux::kCvtFp4) {
+                    CALIB_REP_32({
+                        const uint16_t p0 = hal::cvt_e2m1x4_from_f32(f0, f1, f2, f3);
+                        const uint16_t p1 = hal::cvt_e2m1x4_from_f32(f1, f2, f3, f0);
+                        r_acc ^= static_cast<uint32_t>(p0) | (static_cast<uint32_t>(p1) << 16);
+                    })
+                } else if constexpr (Aux == Tcgen05OverlapAux::kTmemLd) {
+                    CALIB_REP_16({
+                        hal::tcgen05_ld_32x32b_x4(tm_out, tmem_epilogue);
+                    })
+                    hal::tcgen05_wait_ld();
+                    r_acc ^= tm_out[0] ^ tm_out[1] ^ tm_out[2] ^ tm_out[3];
+                }
+            }
+        }
+    }
+
+    hal::cta_barrier();
+    const uint64_t end_clk = hal::read_clock64();
+
+    uint32_t d_drain = 0u;
+    if (hal::wave_id_in_cta() == 0u) {
+        d_drain = hal::tcgen05_ld_32x32b_x1(tmem_base);
+        hal::tcgen05_wait_ld();
+    }
+    hal::prevent_dce_u32(
+        hal::bitcast_f32_to_u32(f0 + f1 + f2 + f3) ^ b0 ^ b1 ^ b2 ^ b3 ^ r_acc ^ d_drain, sink);
+
+    hal::cta_barrier();
+    if (hal::wave_id_in_cta() == 0u) {
+        hal::tcgen05_dealloc_1sm(tmem_base, 256u);
+    }
+    if (tid == 0u && blockIdx.x == 0u) {
+        out_cycles[0] = end_clk - start_clk;
+    }
+}
+
 inline JsonValue compute_eta_json(double cyc_a, double cyc_b, double cyc_mix) {
     const double min_ab = std::min(cyc_a, cyc_b);
     double eta = 0.0;
@@ -397,6 +524,34 @@ JsonValue measure_wgmma_overlap_pair(
                 kLo, 0.5f, d_clk.data(), d_sink.data());
             CUDA_CHECK(cudaMemcpy(&c0, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
             probe_wgmma_warpgroup_overlap_kernel<Aux, M><<<1, kThreads>>>(
+                kHi, 0.5f, d_clk.data(), d_sink.data());
+            CUDA_CHECK(cudaMemcpy(&c1, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
+            return (c1 > c0) ? static_cast<double>(c1 - c0) : 0.0;
+        });
+        return st.median;
+    };
+
+    const double ca = run_mode(std::integral_constant<int, 0>{});
+    const double cb = run_mode(std::integral_constant<int, 1>{});
+    const double cmix = run_mode(std::integral_constant<int, 2>{});
+    return compute_eta_json(ca, cb, cmix);
+}
+
+template <Tcgen05OverlapAux Aux>
+JsonValue measure_tcgen05_overlap_pair(
+    const BenchmarkConfig& cfg, DeviceBuffer<uint64_t>& d_clk, DeviceBuffer<uint32_t>& d_sink) {
+    constexpr int kThreads = 256;
+    constexpr int kLo = 4;
+    constexpr int kHi = 20;
+
+    auto run_mode = [&](auto mode_tag) -> double {
+        constexpr int M = decltype(mode_tag)::value;
+        auto st = run_calibrated_metric(cfg, [&]() -> double {
+            uint64_t c0 = 0, c1 = 0;
+            probe_tcgen05_tmem_overlap_kernel<Aux, M><<<1, kThreads>>>(
+                kLo, 0.5f, d_clk.data(), d_sink.data());
+            CUDA_CHECK(cudaMemcpy(&c0, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
+            probe_tcgen05_tmem_overlap_kernel<Aux, M><<<1, kThreads>>>(
                 kHi, 0.5f, d_clk.data(), d_sink.data());
             CUDA_CHECK(cudaMemcpy(&c1, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
             return (c1 > c0) ? static_cast<double>(c1 - c0) : 0.0;
@@ -511,6 +666,31 @@ JsonValue run_pipeline_concurrency_benchmarks(const DeviceContext& ctx, const Be
         wgmma_ovlp["wgmma_bf16__fp32_fma"] = std::move(w_fma);
         wgmma_ovlp["wgmma_bf16__cvt_e4m3x2"] = std::move(w_cvt);
         out["hopper_wgmma_warpgroup_overlap"] = std::move(wgmma_ovlp);
+    }
+
+    // 4. Blackwell Async tcgen05 UMMA x (SFU EX2 / BF16x2 / FP32 / CVT FP4 / TMEM LD) Overlap
+    if (ctx.supports_tcgen05()) {
+        if (cfg.verbose) {
+            std::printf("  [Concurrency] Probing Blackwell tcgen05 x (SFU EX2 / BF16x2 / FP32 / CVT FP4 / TMEM LD) overlap ...\n");
+        }
+        JsonValue tc5_ovlp = JsonValue::object();
+        JsonValue t_sfu = measure_tcgen05_overlap_pair<Tcgen05OverlapAux::kSfuEx2F32>(cfg, d_clk, d_sink);
+        JsonValue t_bf16 = measure_tcgen05_overlap_pair<Tcgen05OverlapAux::kSfuEx2Bf16x2>(cfg, d_clk, d_sink);
+        JsonValue t_fma = measure_tcgen05_overlap_pair<Tcgen05OverlapAux::kFp32Fma>(cfg, d_clk, d_sink);
+        JsonValue t_fp4 = measure_tcgen05_overlap_pair<Tcgen05OverlapAux::kCvtFp4>(cfg, d_clk, d_sink);
+        JsonValue t_tmem = measure_tcgen05_overlap_pair<Tcgen05OverlapAux::kTmemLd>(cfg, d_clk, d_sink);
+
+        JsonValue spec_t_sfu = JsonValue::object();
+        spec_t_sfu["cross_warpgroup_eta"] =
+            t_sfu.find("concurrency_efficiency_eta") ? t_sfu.find("concurrency_efficiency_eta")->as_double() : 0.0;
+        out["tcgen05_bf16__mufu_ex2"] = std::move(spec_t_sfu);
+
+        tc5_ovlp["tcgen05_bf16__sfu_ex2_f32"] = std::move(t_sfu);
+        tc5_ovlp["tcgen05_bf16__sfu_ex2_bf16x2"] = std::move(t_bf16);
+        tc5_ovlp["tcgen05_bf16__fp32_fma"] = std::move(t_fma);
+        tc5_ovlp["tcgen05_bf16__cvt_e2m1x2"] = std::move(t_fp4);
+        tc5_ovlp["tcgen05_bf16__tmem_ld"] = std::move(t_tmem);
+        out["blackwell_tcgen05_overlap"] = std::move(tc5_ovlp);
     }
 
     return out;

@@ -495,14 +495,14 @@ __global__ void probe_tma_tensormap_fence_latency_kernel(
 JsonValue run_tma_benchmarks(
     const DeviceContext& ctx, const BenchmarkConfig& cfg, L2FlushController& l2_flusher) {
     JsonValue out = JsonValue::object();
-    if (!ctx.is_hopper_sm90()) {
+    if (!ctx.supports_tma()) {
         out["supported"] = false;
-        out["reason"] = "Target device is not Hopper sm_90a";
+        out["reason"] = "Target device does not support TMA (requires Hopper sm_90a or Blackwell sm_100a/sm_103a)";
         return out;
     }
 
     if (cfg.verbose) {
-        std::printf("\n=== [Movement 2/3] Hopper TMA Engine (Pipelined MLP>=2 Bulk, Swizzle, Reduce, im2col & Multicast) ===\n");
+        std::printf("\n=== [Movement 2/3] Hopper/Blackwell TMA Engine (Pipelined MLP>=2 Bulk, Swizzle, Reduce, im2col & Multicast) ===\n");
     }
     out["supported"] = true;
 
@@ -774,18 +774,31 @@ JsonValue run_tma_benchmarks(
     }
 
     // ------------------------------------------------------------------------
-    // 6. Double-Buffered TMA Cluster Multicast Sweep (Cluster = 1, 2, 4, 8)
+    // 6. Double-Buffered TMA Cluster Multicast Sweep (Cluster = 1, 2, 4, 8, 16)
     // ------------------------------------------------------------------------
 #if !CALIB_BACKEND_METAX_MACA && defined(CUDART_VERSION) && (CUDART_VERSION >= 11080)
     if (cfg.verbose) {
-        std::printf("  [TMA] Sweeping Double-Buffered TMA Cluster Multicast (Cluster = 1, 2, 4, 8) ...\n");
+        std::printf("  [TMA] Sweeping Double-Buffered TMA Cluster Multicast (Cluster = 1..16) ...\n");
     }
     JsonValue mcast_lut = JsonValue::array();
     JsonValue spec_mcast_lut = JsonValue::object();
     constexpr uint32_t kMcastTile = 8192;
     const size_t mcast_tiles = std::min<size_t>(arena_bytes / kMcastTile, 16384);
 
-    for (unsigned int c_sz : {1u, 2u, 4u, 8u}) {
+    if (ctx.supports_tcgen05()) {
+#if defined(__CUDACC__)
+        CUDA_CHECK(cudaFuncSetAttribute(
+            probe_tma_cluster_multicast_kernel,
+            cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
+#else
+        CUDA_CHECK(cudaFuncSetAttribute(
+            probe_tma_cluster_multicast_kernel,
+            static_cast<cudaFuncAttribute>(9), 1));
+#endif
+    }
+
+    for (unsigned int c_sz : {1u, 2u, 4u, 8u, 16u}) {
+        if (c_sz > 8u && !ctx.supports_tcgen05()) continue;
         const unsigned int grid_ctas = (static_cast<unsigned int>(ctx.sm_count()) / c_sz) * c_sz;
         if (grid_ctas == 0u) continue;
 

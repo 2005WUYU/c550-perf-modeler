@@ -285,12 +285,46 @@ struct DeviceContext {
 #endif
     }
 
+    bool is_blackwell_sm100_plus() const {
+#if CALIB_BACKEND_METAX_MACA
+        return false;
+#else
+        return prop.major == 10;
+#endif
+    }
+
+    bool is_blackwell_sm100() const {
+#if CALIB_BACKEND_METAX_MACA
+        return false;
+#else
+        return prop.major == 10 && prop.minor == 0;
+#endif
+    }
+
+    bool is_blackwell_ultra_sm103() const {
+#if CALIB_BACKEND_METAX_MACA
+        return false;
+#else
+        return prop.major == 10 && prop.minor == 3;
+#endif
+    }
+
+    bool supports_tma() const { return is_hopper_sm90() || is_blackwell_sm100_plus(); }
+    bool supports_cluster_dsmem() const { return is_hopper_sm90() || is_blackwell_sm100_plus(); }
+    bool supports_nvls_multimem() const { return is_hopper_sm90() || is_blackwell_sm100_plus(); }
+    bool supports_wgmma() const { return is_hopper_sm90(); }
+    bool supports_tcgen05() const { return is_blackwell_sm100_plus(); }
+    bool supports_tcgen05_i8() const {
+        return is_blackwell_sm100_plus() && !is_blackwell_ultra_sm103();
+    }
+    size_t tmem_per_sm_bytes() const { return supports_tcgen05() ? (256ull * 1024ull) : 0ull; }
+
     std::string arch_string() const {
 #if CALIB_BACKEND_METAX_MACA
         return "xcore1002";
 #else
         std::string cc = std::to_string(prop.major) + "." + std::to_string(prop.minor);
-        if (is_hopper_sm90()) cc += "a";
+        if (is_hopper_sm90() || is_blackwell_sm100_plus()) cc += "a";
         return cc;
 #endif
     }
@@ -319,6 +353,13 @@ struct DeviceContext {
         j["regs_per_sm"] = prop.regsPerMultiprocessor;
         j["shared_mem_per_sm_bytes"] = static_cast<uint64_t>(prop.sharedMemPerMultiprocessor);
         j["shared_mem_per_block_optin_bytes"] = static_cast<uint64_t>(max_smem_per_block_optin());
+        j["tmem_per_sm_bytes"] = static_cast<uint64_t>(tmem_per_sm_bytes());
+        j["supports_tma"] = supports_tma();
+        j["supports_cluster_dsmem"] = supports_cluster_dsmem();
+        j["supports_nvls_multimem"] = supports_nvls_multimem();
+        j["supports_wgmma"] = supports_wgmma();
+        j["supports_tcgen05"] = supports_tcgen05();
+        j["supports_tcgen05_i8"] = supports_tcgen05_i8();
         j["driver_reported_l2_bytes"] = static_cast<uint64_t>(prop.l2CacheSize);
         j["total_global_mem_bytes"] = static_cast<uint64_t>(prop.totalGlobalMem);
         j["memory_bus_width_bits"] = prop.memoryBusWidth;

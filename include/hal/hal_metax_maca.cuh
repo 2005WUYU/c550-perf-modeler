@@ -168,9 +168,20 @@ __device__ __forceinline__ void cvt_roundtrip_f16x2_2ops(float& a, float b) { a 
 __device__ __forceinline__ void cvt_roundtrip_bf16x2_2ops(float& a, float b) { a = a * 0.99999f + b * 1e-5f; }
 __device__ __forceinline__ void cvt_roundtrip_e4m3x2_3ops(float& a, float b) { a = a * 0.99999f + b * 1e-5f; }
 __device__ __forceinline__ void cvt_roundtrip_s32_f32_2ops(float& a) { a = static_cast<float>(static_cast<int32_t>(a)); }
+__device__ __forceinline__ uint16_t cvt_e2m1x4_from_f32(float a, float b, float, float) {
+    return static_cast<uint16_t>((static_cast<uint32_t>(a != 0.0f) & 0xFu) |
+                                 ((static_cast<uint32_t>(b != 0.0f) & 0xFu) << 4));
+}
+__device__ __forceinline__ void cvt_roundtrip_e2m1x2_3ops(float& a, float& b) {
+    a = a * 0.5f + 0.25f;
+    b = b * 0.5f + 0.125f;
+}
 
 __device__ __forceinline__ void sfu_ex2_neg_chain(float& x) { x = exp2f(-x); }
 __device__ __forceinline__ float sfu_ex2(float x) { return exp2f(x); }
+__device__ __forceinline__ uint32_t sfu_ex2_f16x2(uint32_t x) { return x ^ 0x00010001u; }
+__device__ __forceinline__ uint32_t sfu_ex2_bf16x2(uint32_t x) { return x ^ 0x00010001u; }
+__device__ __forceinline__ uint32_t sfu_tanh_bf16x2(uint32_t x) { return x ^ 0x00020002u; }
 __device__ __forceinline__ float sfu_lg2(float x) { return log2f(x); }
 __device__ __forceinline__ float sfu_sin(float x) { return __sinf(x); }
 __device__ __forceinline__ float sfu_cos(float x) { return __cosf(x); }
@@ -282,6 +293,55 @@ __device__ __forceinline__ void wgmma_e4m3_m64n256k32_f32(float[128], uint64_t, 
 __device__ __forceinline__ void wgmma_e4m3_m64n128k32_f16(uint32_t[32], uint64_t, uint64_t, int = 1) {}
 __device__ __forceinline__ void wgmma_s8_m64n128k32_s32(int32_t[64], uint64_t, uint64_t, int = 1) {}
 
+// Blackwell-only stubs (never launched on C550 because ctx.supports_tcgen05() == false)
+enum class Tcgen05SmemSwizzle : uint64_t {
+    kNone = 0, k128B_Base32 = 1, k128B = 2, k64B = 4, k32B = 6
+};
+__device__ __forceinline__ uint64_t make_tcgen05_smem_desc(
+    const void*, uint32_t = 16, uint32_t = 128, Tcgen05SmemSwizzle = Tcgen05SmemSwizzle::kNone) { return 0; }
+__device__ __forceinline__ uint32_t make_tcgen05_instr_desc(
+    uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+    uint32_t = 0u, uint32_t = 0u, bool = false, bool = false) { return 0; }
+__device__ __forceinline__ uint32_t make_tcgen05_mx_instr_desc(
+    uint32_t, uint32_t, uint32_t, uint32_t, uint32_t = 0u,
+    uint32_t = 0u, uint32_t = 0u, uint32_t = 0u, uint32_t = 0u) { return 0; }
+__device__ __forceinline__ void tcgen05_alloc_1sm(uint32_t s, uint32_t) {
+    *maca_resolve_smem_ptr<volatile uint32_t>(s) = 0u;
+}
+__device__ __forceinline__ void tcgen05_alloc_2sm(uint32_t s, uint32_t) {
+    *maca_resolve_smem_ptr<volatile uint32_t>(s) = 0u;
+}
+__device__ __forceinline__ void tcgen05_dealloc_1sm(uint32_t, uint32_t) {}
+__device__ __forceinline__ void tcgen05_dealloc_2sm(uint32_t, uint32_t) {}
+__device__ __forceinline__ void tcgen05_relinquish_alloc_permit_1sm() {}
+__device__ __forceinline__ void tcgen05_relinquish_alloc_permit_2sm() {}
+__device__ __forceinline__ void tcgen05_fence_before_thread_sync() {}
+__device__ __forceinline__ void tcgen05_fence_after_thread_sync() {}
+__device__ __forceinline__ void tcgen05_wait_ld() {}
+__device__ __forceinline__ void tcgen05_wait_st() {}
+__device__ __forceinline__ void tcgen05_cp_32x128b_warpx4_1sm(uint32_t, uint64_t) {}
+__device__ __forceinline__ uint32_t tcgen05_ld_32x32b_x1(uint32_t a) { return a ^ 1u; }
+__device__ __forceinline__ void tcgen05_ld_32x32b_x4(uint32_t out[4], uint32_t a) {
+    out[0] ^= a; out[1] ^= 1u; out[2] ^= 2u; out[3] ^= 3u;
+}
+__device__ __forceinline__ void tcgen05_ld_32x32b_x16(uint32_t out[16], uint32_t a) {
+    for (int i = 0; i < 16; ++i) out[i] ^= (a + static_cast<uint32_t>(i));
+}
+__device__ __forceinline__ void tcgen05_st_32x32b_x1(uint32_t, uint32_t) {}
+__device__ __forceinline__ void tcgen05_st_32x32b_x4(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+__device__ __forceinline__ void tcgen05_commit_mbar_1sm(uint32_t) {}
+__device__ __forceinline__ void tcgen05_commit_mbar_2sm(uint32_t) {}
+__device__ __forceinline__ void tcgen05_mma_f16_1sm(uint32_t, uint64_t, uint64_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_f16_2sm(uint32_t, uint64_t, uint64_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_tf32_1sm(uint32_t, uint64_t, uint64_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_tf32_2sm(uint32_t, uint64_t, uint64_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_f8f6f4_1sm(uint32_t, uint64_t, uint64_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_f8f6f4_2sm(uint32_t, uint64_t, uint64_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_i8_1sm(uint32_t, uint64_t, uint64_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_i8_2sm(uint32_t, uint64_t, uint64_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_mxf4nvf4_1sm(uint32_t, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, int = 1) {}
+__device__ __forceinline__ void tcgen05_mma_mxf4nvf4_2sm(uint32_t, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, int = 1) {}
+
 // ============================================================================
 // 6. Symmetric Load/Store, Hazard, Async Copy & Atomic Primitives for MACA
 // ============================================================================
@@ -376,11 +436,16 @@ __device__ __forceinline__ void tma_g2s_multicast_1d(uint32_t, const void*, uint
 __device__ __forceinline__ void tma_g2s_tensor_2d(uint32_t, uint64_t, int, int, uint32_t) {}
 __device__ __forceinline__ void tma_g2s_im2col_4d(uint32_t, uint64_t, int, int, int, int, uint16_t, uint16_t, uint32_t) {}
 __device__ __forceinline__ void tma_dsmem_bulk_copy(uint32_t, uint32_t, uint32_t, uint32_t) {}
+__device__ __forceinline__ void st_async_shared_cluster_v4(uint32_t s, const uint4& v, uint32_t) { st_shared_v4(s, v); }
 __device__ __forceinline__ void tma_s2g_bulk_1d(void*, uint32_t, uint32_t) {}
 __device__ __forceinline__ void tma_s2g_reduce_add_f32(float*, uint32_t, uint32_t) {}
 __device__ __forceinline__ void tma_bulk_commit_group() {}
 template <int> __device__ __forceinline__ void tma_bulk_wait_group_read() {}
 template <int> __device__ __forceinline__ void tma_bulk_wait_group() {}
+__device__ __forceinline__ void clc_try_cancel_1sm(uint32_t s, uint32_t) {
+    st_shared_v4(s, make_uint4(0u, 0u, 0u, 0u));
+}
+__device__ __forceinline__ uint32_t clc_query_cancel_is_canceled(const uint4& r) { return r.x & 1u; }
 
 __device__ __forceinline__ uint32_t ld_weak_ca_u32(const uint32_t* p) { return *p; }
 __device__ __forceinline__ uint32_t ld_relaxed_cta_u32(const uint32_t* p) { return *reinterpret_cast<const volatile uint32_t*>(p); }

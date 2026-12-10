@@ -181,17 +181,42 @@ JsonValue run_intra_and_nvlink_benchmarks(
     JsonValue out = JsonValue::object();
 
     // ------------------------------------------------------------------------
-    // 1. Tier 0: Hopper GPC Cluster DSMEM SM-to-SM Bandwidth Sweep
+    // 1. Tier 0: Hopper / Blackwell GPC Cluster DSMEM SM-to-SM Bandwidth Sweep
     // ------------------------------------------------------------------------
 #if !CALIB_BACKEND_METAX_MACA && defined(CUDART_VERSION) && (CUDART_VERSION >= 11080)
-    if (ctx.is_hopper_sm90()) {
+    if (ctx.supports_cluster_dsmem()) {
         if (cfg.verbose) {
-            std::printf("  [Interconnect] Sweeping Hopper Cluster DSMEM Ring BW (Cluster = 2, 4, 8) ...\n");
+            std::printf("  [Interconnect] Sweeping Cluster DSMEM Ring BW (Cluster = 2..16) ...\n");
         }
         JsonValue dsmem_lut = JsonValue::array();
         const int rounds = cfg.quick_mode ? 256 : 1024;
 
-        for (unsigned int c_sz : {2u, 4u, 8u}) {
+        if (ctx.supports_tcgen05()) {
+#if defined(__CUDACC__)
+            CUDA_CHECK(cudaFuncSetAttribute(
+                probe_cluster_dsmem_ring_bw_kernel<DsmemRingMode::kPullLoadV4>,
+                cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
+            CUDA_CHECK(cudaFuncSetAttribute(
+                probe_cluster_dsmem_ring_bw_kernel<DsmemRingMode::kPushStoreV4>,
+                cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
+            CUDA_CHECK(cudaFuncSetAttribute(
+                probe_cluster_dsmem_ring_bw_kernel<DsmemRingMode::kBulkAsyncCopy8KB>,
+                cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
+#else
+            CUDA_CHECK(cudaFuncSetAttribute(
+                probe_cluster_dsmem_ring_bw_kernel<DsmemRingMode::kPullLoadV4>,
+                static_cast<cudaFuncAttribute>(9), 1));
+            CUDA_CHECK(cudaFuncSetAttribute(
+                probe_cluster_dsmem_ring_bw_kernel<DsmemRingMode::kPushStoreV4>,
+                static_cast<cudaFuncAttribute>(9), 1));
+            CUDA_CHECK(cudaFuncSetAttribute(
+                probe_cluster_dsmem_ring_bw_kernel<DsmemRingMode::kBulkAsyncCopy8KB>,
+                static_cast<cudaFuncAttribute>(9), 1));
+#endif
+        }
+
+        for (unsigned int c_sz : {2u, 4u, 8u, 16u}) {
+            if (c_sz > 8u && !ctx.supports_tcgen05()) continue;
             const unsigned int grid_ctas = (static_cast<unsigned int>(ctx.sm_count()) / c_sz) * c_sz;
             if (grid_ctas == 0u) continue;
 
@@ -263,7 +288,9 @@ JsonValue run_intra_and_nvlink_benchmarks(
             cudaError_t p_err1 = cudaDeviceEnablePeerAccess(ctx.device_id, 0);
             if (p_err1 == cudaErrorPeerAccessAlreadyEnabled) cudaGetLastError();
 
-            const size_t p2p_bytes = cfg.quick_mode ? (64ull << 20) : (128ull << 20);
+            const size_t p2p_bytes = ctx.supports_tcgen05()
+                ? (cfg.quick_mode ? (128ull << 20) : (512ull << 20))
+                : (cfg.quick_mode ? (64ull << 20) : (128ull << 20));
             uint4* d_peer_buf = nullptr;
             CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&d_peer_buf), p2p_bytes));
             CUDA_CHECK(cudaMemset(d_peer_buf, 0, p2p_bytes));
@@ -312,7 +339,7 @@ JsonValue run_intra_and_nvlink_benchmarks(
 
             JsonValue sm_scale_lut = JsonValue::array();
             const size_t n_vec4 = p2p_bytes / sizeof(uint4);
-            for (int sms : {1, 2, 4, 8, 16, 32, ctx.sm_count()}) {
+            for (int sms : {1, 2, 4, 8, 16, 32, 64, 128, ctx.sm_count()}) {
                 if (sms > ctx.sm_count()) continue;
                 auto run_ptx_p2p = [&](auto push_tag) -> double {
                     constexpr bool Push = decltype(push_tag)::value;
@@ -349,9 +376,9 @@ JsonValue run_intra_and_nvlink_benchmarks(
             CUDA_CHECK(cudaSetDevice(ctx.device_id));
         }
 
-        // Hopper NVLS `multimem` In-Switch Reduction & Multicast Probe (via dynamic libcuda.so.1)
+        // Hopper / Blackwell NVLS `multimem` In-Switch Reduction & Multicast Probe (via dynamic libcuda.so.1)
 #if CALIB_HAS_CUDA_DRV && defined(CUDA_VERSION) && (CUDA_VERSION >= 12010)
-        if (ctx.is_hopper_sm90()) {
+        if (ctx.supports_nvls_multimem()) {
             void* drv = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_LOCAL);
             if (drv) {
                 using CuMulticastCreateFn = decltype(&cuMulticastCreate);

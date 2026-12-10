@@ -131,6 +131,7 @@ class KernelIsaRule:
     metax_min_count: int
     min_nvidia_sm: int = 80
     description: str = ""
+    max_nvidia_sm: int = 999
 
 
 # Common opcode groups for concise, maintainable rule definitions
@@ -140,6 +141,9 @@ NV_ALU_ALL = (
 )
 NV_MMA_SYNC = ("HMMA", "IMMA", "QMMA", "DMMA", "BMMA")
 NV_WGMMA = ("HGMMA", "QGMMA", "IGMMA", "BGMMA", "GMMA")
+NV_TCGEN05 = ("UTCMMA", "UTCHMMA", "UTCIMMA", "UTCQMMA", "UTCOMMA", "UTCCP", "UTCBAR")
+NV_TMEM_LDST = ("LDTM", "STTM", "UTCCP", "UTCACK", "UTCBAR")
+NV_CLC = ("UCLCCANCEL", "CLC", "UTCBAR", "SYNCS", "BAR")
 NV_GLOBAL_LD = ("LDG", "LD")
 NV_GLOBAL_ST = ("STG", "ST")
 NV_GLOBAL_LDST = ("LDG", "LD", "STG", "ST")
@@ -181,7 +185,7 @@ ALL_KERNEL_ISA_RULES: List[KernelIsaRule] = [
     # --- Layer 0: Core Telemetry, Stress & HAL Support Kernels (5) ---
     KernelIsaRule("core", "probe_active_sm_frequency_kernel", ("FFMA", "CS2R"), 128, ("v_fma_f32", "s_memrealtime", "v_*"), 64, 80, "On-silicon SM active frequency clock/globaltimer probe"),
     KernelIsaRule("core", "persistent_hbm_rw_stress_kernel", NV_GLOBAL_LDST, 1, MX_MEM_ALL, 1, 80, "Background persistent 1R1W HBM traffic stress generator"),
-    KernelIsaRule("core", "persistent_streaming_tc_gemm_stress_kernel", ("HGMMA", "HMMA", "LDG", "LDS"), 4, MX_MMA_ALL, 4, 80, "Background persistent streaming-tile Tensor Core GEMM stress generator"),
+    KernelIsaRule("core", "persistent_streaming_tc_gemm_stress_kernel", ("UTCMMA", "UTCHMMA", "UTCQMMA", "UTCOMMA", "HGMMA", "HMMA", "LDG", "LDS"), 4, MX_MMA_ALL, 4, 80, "Background persistent streaming-tile Tensor Core GEMM stress generator"),
     KernelIsaRule("core", "l2_flush_stream_kernel", NV_GLOBAL_ST, 1, MX_MEM_ALL, 1, 80, "Chip-wide L2 cache eviction streaming store kernel"),
     KernelIsaRule("core", "scatter_sattolo_ring_kernel", NV_GLOBAL_LDST, 1, MX_MEM_ALL, 1, 80, "Device-side Sattolo single-cycle permutation scatter kernel"),
 
@@ -193,19 +197,24 @@ ALL_KERNEL_ISA_RULES: List[KernelIsaRule] = [
     KernelIsaRule("01_compute", "probe_sfu_latency_kernel", ("MUFU",), 128, ("v_exp_f32", "v_log_f32", "v_rsq_f32", "v_rcp_f32", "v_sin_f32", "v_cos_f32", "v_sqrt_f32", "v_*"), 64, 80, "SFU MUFU dependent latency chain"),
     KernelIsaRule("01_compute", "probe_sfu_throughput_kernel", ("MUFU", "FFMA", "FADD", "FMUL"), 16, MX_ALU_ALL, 16, 80, "SFU throughput (hardware MUFU & IEEE library polynomial modes)"),
     KernelIsaRule("01_compute", "probe_warp_mma_kernel", NV_MMA_SYNC, 32, MX_MMA_ALL, 16, 90, "Wave-level synchronous Tensor Core MMA (all 10 precisions incl. FP8/Sparse)"),
-    KernelIsaRule("01_compute", "probe_wgmma_kernel", NV_WGMMA, 4, MX_MMA_ALL, 1, 90, "Hopper warpgroup asynchronous WGMMA N-sweep & multi-precision"),
+    KernelIsaRule("01_compute", "probe_wgmma_kernel", NV_WGMMA, 4, MX_MMA_ALL, 1, 90, "Hopper warpgroup asynchronous WGMMA N-sweep & multi-precision", 99),
+    KernelIsaRule("01_compute", "probe_tcgen05_mma_1sm_kernel", NV_TCGEN05, 4, MX_MMA_ALL, 1, 100, "Blackwell 1SM async tcgen05.mma (BF16/FP16/TF32/FP8/NVFP4/INT8)"),
+    KernelIsaRule("01_compute", "probe_tcgen05_mma_2sm_kernel", NV_TCGEN05, 4, MX_MMA_ALL, 1, 100, "Blackwell 2SM cooperative tcgen05.mma.cta_group::2"),
     KernelIsaRule("01_compute", "probe_same_warp_coissue_kernel", ("HMMA", "FFMA", "IADD3", "IADD", "IMAD", "LOP3", "MUFU", "LDS", "LDG", "SHFL", "F2FP"), 16, MX_MMA_ALL, 16, 80, "Intra-wave interleaved pipeline co-issue matrix"),
     KernelIsaRule("01_compute", "probe_cross_warp_coissue_kernel", ("HMMA", "FFMA", "IADD3", "IADD", "IMAD", "LOP3", "MUFU", "LDS", "LDG", "F2FP"), 16, MX_MMA_ALL, 16, 80, "Cross-wave warp-specialized pipeline co-issue matrix"),
-    KernelIsaRule("01_compute", "probe_wgmma_warpgroup_overlap_kernel", ("HGMMA", "QGMMA", "GMMA", "FFMA", "MUFU", "LDS", "HMMA"), 4, MX_MMA_ALL, 4, 90, "Hopper WGMMA overlap with ALU/SFU/LDS"),
+    KernelIsaRule("01_compute", "probe_wgmma_warpgroup_overlap_kernel", ("HGMMA", "QGMMA", "GMMA", "FFMA", "MUFU", "LDS", "HMMA"), 4, MX_MMA_ALL, 4, 90, "Hopper WGMMA overlap with ALU/SFU/LDS", 99),
+    KernelIsaRule("01_compute", "probe_tcgen05_tmem_overlap_kernel", NV_TCGEN05 + ("LDTM", "FFMA", "MUFU"), 4, MX_MMA_ALL, 4, 100, "Blackwell tcgen05 UMMA overlap with SFU EX2 / BF16x2 / FP32 / CVT FP4 / TMEM LD"),
     KernelIsaRule("01_compute", "probe_roofline_sweep_kernel", NV_ANY_LDST, 1, MX_MEM_ALL, 1, 80, "Multi-tier 1R / 2R1W empirical Roofline sweep"),
 
-    # --- Domain 02: Memory Hierarchy, Access Matrix, Hazards & Special Patterns (30) ---
+    # --- Domain 02: Memory Hierarchy, Access Matrix, Hazards & Special Patterns ---
     KernelIsaRule("02_memory", "probe_global_pchase_kernel", NV_GLOBAL_LD, 16, MX_MEM_ALL, 16, 80, "Sattolo global/L1/L2/HBM pointer-chasing latency"),
+    KernelIsaRule("02_memory", "warmup_pchase_ring_lines_kernel", NV_GLOBAL_LD, 1, MX_MEM_ALL, 1, 80, "Parallel Sattolo ring L2 cache warm-up kernel"),
     KernelIsaRule("02_memory", "probe_shared_pchase_kernel", ("LDS", "LD"), 16, MX_MEM_ALL, 16, 80, "Sattolo shared memory pointer-chasing latency"),
     KernelIsaRule("02_memory", "probe_constant_mem_kernel", ("LDC", "ULDC", "LDG", "LD", "IADD3", "IMAD"), 8, MX_MEM_ALL, 4, 80, "Constant cache broadcast vs divergent indexed load"),
     KernelIsaRule("02_memory", "probe_local_mem_spill_kernel", ("LDL", "STL", "LD", "ST"), 4, MX_MEM_ALL, 4, 80, "Local memory spill latency & bandwidth"),
-    KernelIsaRule("02_memory", "probe_cluster_dsmem_pchase_kernel", ("MAPA", "LDS", "LD", "BAR", "SYNCS"), 4, MX_MEM_ALL, 1, 90, "Hopper Cluster DSMEM Sattolo pointer-chasing latency"),
+    KernelIsaRule("02_memory", "probe_cluster_dsmem_pchase_kernel", ("MAPA", "LDS", "LD", "BAR", "SYNCS"), 4, MX_MEM_ALL, 1, 90, "Hopper/Blackwell Cluster DSMEM Sattolo pointer-chasing latency"),
     KernelIsaRule("02_memory", "probe_l2_per_line_latencies_kernel", NV_GLOBAL_LD, 1, MX_MEM_ALL, 1, 80, "Per-cacheline L2 near/far partition hit latency bimodal detector"),
+    KernelIsaRule("02_memory", "probe_l2_multism_die_asymmetry_kernel", NV_GLOBAL_LD, 4, MX_MEM_ALL, 4, 80, "Chip-wide multi-SM L2 cross-die NV-HBI latency spread detector"),
     KernelIsaRule("02_memory", "probe_clock_overhead_kernel", ("CS2R",), 2, ("s_memrealtime", "s_memtime", "s_*"), 1, 80, "Timer serialization overhead calibration"),
     KernelIsaRule("02_memory", "probe_hbm_concurrency_bw_kernel", NV_GLOBAL_LD, 1, MX_MEM_ALL, 1, 80, "Little's Law chip-wide wave concurrency HBM bandwidth sweep"),
     KernelIsaRule("02_memory", "probe_contiguous_width_kernel", NV_GLOBAL_LDST, 1, MX_MEM_ALL, 1, 80, "Contiguous global load/store vector width & cache-hint matrix"),
@@ -237,16 +246,19 @@ ALL_KERNEL_ISA_RULES: List[KernelIsaRule] = [
     KernelIsaRule("03_movement", "probe_cp_async_multistage_pipeline_kernel", ("LDGSTS", "CPASYNC", "FFMA"), 1, MX_MEM_ALL, 1, 80, "Multi-stage cp.async N=1/2/3/4 software pipeline"),
     KernelIsaRule("03_movement", "probe_ldst_matrix_kernel", ("LDSM", "STSM", "LDS", "STS"), 32, MX_MEM_ALL, 16, 80, "Warp-collective ldmatrix / stmatrix x1/x2/x4/trans"),
     KernelIsaRule("03_movement", "probe_warp_shuffle_kernel", ("SHFL",), 32, ("ds_bpermute_b32", "ds_permute_b32", "v_mov_b32_dpp", "ds_*", "v_*"), 32, 80, "Register-to-register cross-lane warp shuffle"),
-    KernelIsaRule("03_movement", "probe_tma_bulk_1d_latency_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper TMA 1D bulk async single-transfer latency"),
-    KernelIsaRule("03_movement", "probe_tma_bulk_1d_bw_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper TMA 1D bulk pipelined bandwidth (MLP=1/2/3)"),
-    KernelIsaRule("03_movement", "probe_tma_s2g_write_and_reduce_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper TMA Shared-to-Global writeback & async L2 reduction"),
-    KernelIsaRule("03_movement", "probe_tma_2d_tensormap_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper TMA 2D CUtensorMap swizzled tile copy"),
-    KernelIsaRule("03_movement", "probe_tma_4d_im2col_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper TMA 4D hardware im2col tensor load"),
-    KernelIsaRule("03_movement", "probe_tma_cluster_multicast_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper TMA Cluster DSMEM L2 multicast"),
-    KernelIsaRule("03_movement", "probe_tma_tensormap_fence_latency_kernel", NV_TMA_ALL, 1, MX_FENCE_ALL, 1, 90, "Hopper tensormap proxy fence overhead"),
+    KernelIsaRule("03_movement", "probe_tmem_bw_kernel", NV_TMEM_LDST, 4, MX_MEM_ALL, 1, 100, "Blackwell TMEM tcgen05.ld/st/cp bandwidth"),
+    KernelIsaRule("03_movement", "probe_clc_try_cancel_kernel", NV_CLC, 1, MX_FENCE_ALL, 1, 100, "Blackwell Cluster Launch Control try_cancel latency"),
+    KernelIsaRule("03_movement", "probe_st_async_cluster_kernel", ("ST", "STAS", "MAPA", "SYNCS", "BAR"), 1, MX_MEM_ALL, 1, 90, "Hopper/Blackwell st.async cluster SMEM push bandwidth"),
+    KernelIsaRule("03_movement", "probe_tma_bulk_1d_latency_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper/Blackwell TMA 1D bulk async single-transfer latency"),
+    KernelIsaRule("03_movement", "probe_tma_bulk_1d_bw_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper/Blackwell TMA 1D bulk pipelined bandwidth (MLP=1/2/3)"),
+    KernelIsaRule("03_movement", "probe_tma_s2g_write_and_reduce_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper/Blackwell TMA Shared-to-Global writeback & async L2 reduction"),
+    KernelIsaRule("03_movement", "probe_tma_2d_tensormap_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper/Blackwell TMA 2D CUtensorMap swizzled tile copy"),
+    KernelIsaRule("03_movement", "probe_tma_4d_im2col_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper/Blackwell TMA 4D hardware im2col tensor load"),
+    KernelIsaRule("03_movement", "probe_tma_cluster_multicast_kernel", NV_TMA_ALL, 1, MX_MEM_ALL, 1, 90, "Hopper/Blackwell TMA Cluster DSMEM L2 multicast"),
+    KernelIsaRule("03_movement", "probe_tma_tensormap_fence_latency_kernel", NV_TMA_ALL, 1, MX_FENCE_ALL, 1, 90, "Hopper/Blackwell tensormap proxy fence overhead"),
     KernelIsaRule("03_movement", "probe_sm_d2d_copy_kernel", NV_GLOBAL_LDST, 2, MX_MEM_ALL, 2, 80, "SM-driven vectorized D2D copy kernel"),
-    KernelIsaRule("03_movement", "probe_sustained_tc_compute_kernel", ("HGMMA", "HMMA", "LDS"), 4, MX_MMA_ALL, 4, 80, "On-chip shared-memory Tensor Core compute control kernel"),
-    KernelIsaRule("03_movement", "probe_streaming_tc_gemm_kernel", ("HGMMA", "HMMA", "LDG", "LDS", "STG"), 4, MX_MMA_ALL, 4, 80, "HBM-streaming tiled Tensor Core GEMM overlap kernel"),
+    KernelIsaRule("03_movement", "probe_sustained_tc_compute_kernel", ("UTCMMA", "UTCHMMA", "UTCQMMA", "UTCOMMA", "HGMMA", "HMMA", "LDS"), 4, MX_MMA_ALL, 4, 80, "On-chip shared-memory Tensor Core compute control kernel"),
+    KernelIsaRule("03_movement", "probe_streaming_tc_gemm_kernel", ("UTCMMA", "UTCHMMA", "UTCQMMA", "UTCOMMA", "HGMMA", "HMMA", "LDG", "LDS", "STG"), 4, MX_MMA_ALL, 4, 80, "HBM-streaming tiled Tensor Core GEMM overlap kernel"),
 
     # --- Domain 04: Interconnect, Cluster DSMEM, NVLink & IBGDA RDMA (8) ---
     KernelIsaRule("04_interconnect", "probe_cluster_dsmem_ring_bw_kernel", ("MAPA", "LDS", "STS", "LD", "ST", "BAR", "SYNCS"), 2, MX_MEM_ALL, 1, 90, "Hopper Thread Block Cluster DSMEM ring bandwidth"),
@@ -314,19 +326,22 @@ def verify_isa_kernels(
         min_count = rule.metax_min_count if backend == "metax" else rule.nvidia_min_count
         label = f"[{rule.domain}] {rule.kernel_substring}"
 
-        # Only when explicitly targeting pre-Hopper NVIDIA (e.g. --arch sm_80) may
-        # sm_90a-gated kernels have stubbed template branches. On default sm_90a,
-        # 100% of rules and 100% of template instances are strictly mandatory.
+        # Check SM architectural gating (e.g. sm_90a vs sm_80 vs sm_100a/sm_103a).
         sm90_gated_on_older_arch = (
-            backend == "nvidia" and target_sm < rule.min_nvidia_sm
+            backend == "nvidia"
+            and (target_sm < rule.min_nvidia_sm or target_sm > rule.max_nvidia_sm)
         )
 
         if not matched:
             if sm90_gated_on_older_arch:
+                reason = (
+                    f"Skipped on {arch} (Hopper sm90-only, max sm_{rule.max_nvidia_sm})"
+                    if target_sm > rule.max_nvidia_sm
+                    else f"Skipped on {arch} (requires sm_{rule.min_nvidia_sm}+)"
+                )
                 results.append(
                     RuleCheckResult(
-                        label, rule.domain, rule.kernel_substring, 0, 0, True,
-                        f"Skipped on {arch} (requires sm_{rule.min_nvidia_sm}+)"
+                        label, rule.domain, rule.kernel_substring, 0, 0, True, reason
                     )
                 )
             else:
@@ -341,7 +356,19 @@ def verify_isa_kernels(
 
         satisfied = 0
         failed_instances: List[Tuple[str, int]] = []
+        skipped_arch_instances = 0
         for sym, counter in sorted(matched.items()):
+            # Architecture-specific template instance exclusions:
+            # 1) sm_103a (Blackwell Ultra) hardware removes tcgen05.mma.kind::i8
+            if backend == "nvidia" and target_sm == 103 and "kInt8" in sym and "tcgen05" in rule.kernel_substring:
+                skipped_arch_instances += 1
+                satisfied += 1
+                continue
+            # 2) sm_90a / sm_80 lack cvt.e2m1x2 (FP4) hardware CVT
+            if backend == "nvidia" and target_sm < 100 and "kCvtE2m1x2Roundtrip" in sym:
+                skipped_arch_instances += 1
+                satisfied += 1
+                continue
             total_ops = sum(counter[op] for op in expected_ops)
             if total_ops >= min_count:
                 satisfied += 1
@@ -349,19 +376,26 @@ def verify_isa_kernels(
                 failed_instances.append((sym, total_ops))
 
         if sm90_gated_on_older_arch and satisfied < len(matched):
-            # For mixed rules like warp_mma / fence_latency compiled on sm_80,
-            # require pre-sm90 branches to exist unless purely sm90-only (tma/wgmma/nvls/dsmem)
-            pure_sm90_only = any(
+            # For mixed rules compiled outside their target SM window, require
+            # active branches unless purely gated-out (tma/wgmma/tcgen05/tmem/clc/nvls/dsmem)
+            pure_arch_gated = any(
                 tag in rule.kernel_substring
-                for tag in ("wgmma", "tma_", "nvls_multimem", "cluster_dsmem")
+                for tag in (
+                    "wgmma", "tcgen05", "tmem_bw", "clc_try_cancel",
+                    "tma_", "nvls_multimem", "cluster_dsmem", "st_async_cluster",
+                )
             )
-            if pure_sm90_only or satisfied > 0:
+            if pure_arch_gated or satisfied > 0:
+                detail_note = (
+                    f"Hopper-only on {arch} ({len(failed_instances)} wgmma stubs)"
+                    if target_sm > rule.max_nvidia_sm
+                    else f"{satisfied}/{len(matched)} active on {arch} "
+                         f"({len(failed_instances)} sm_{rule.min_nvidia_sm}+ only branches stubbed)"
+                )
                 results.append(
                     RuleCheckResult(
                         label, rule.domain, rule.kernel_substring,
-                        len(matched), satisfied, True,
-                        f"{satisfied}/{len(matched)} active on {arch} "
-                        f"({len(failed_instances)} sm_{rule.min_nvidia_sm}a-only branches stubbed)"
+                        len(matched), satisfied, True, detail_note
                     )
                 )
                 continue
@@ -446,26 +480,33 @@ def dump_binary_disassembly(
 # 4. Offline Self-Test Suite (5 Positive & Negative Regression Tests)
 # ---------------------------------------------------------------------------
 
-def _build_synthetic_full_sm90a_sass() -> str:
+def _build_synthetic_sass_for_sm(sm_target: int = 90) -> str:
     blocks: List[str] = []
     for idx, rule in enumerate(ALL_KERNEL_ISA_RULES):
+        if sm_target < rule.min_nvidia_sm or sm_target > rule.max_nvidia_sm:
+            # Emit stubbed EXIT kernel for arch-gated kernels if they were instantiated
+            sym = f"_ZN8gpucalib6domain{len(rule.kernel_substring)}{rule.kernel_substring}ILi0EEEvPji"
+            blocks.append(f"        Function : {sym}\n        /*0000*/                   EXIT ;")
+            continue
         op = rule.nvidia_opcodes[0]
         count = max(rule.nvidia_min_count, 2)
-        # Emit multiple template instances (e.g. 14 instances for probe_isa_latency_kernel)
         num_instances = 14 if rule.kernel_substring == "probe_isa_latency_kernel" else 2
         for inst_id in range(num_instances):
             sym = f"_ZN8gpucalib6domain{len(rule.kernel_substring)}{rule.kernel_substring}ILi{inst_id}EEEvPji"
             lines = [
                 f"        Function : {sym}",
-                '        .headerflags @"EF_CUDA_TEXMODE_UNIFIED EF_CUDA_64BIT_ADDRESS EF_CUDA_SM90"',
+                f'        .headerflags @"EF_CUDA_TEXMODE_UNIFIED EF_CUDA_64BIT_ADDRESS EF_CUDA_SM{sm_target}"',
             ]
-            # Ensure CS2R is also present if rule checks CS2R
             for extra_op in rule.nvidia_opcodes[:2]:
                 lines.append(f"        /*0000*/                   {extra_op} R2, R2 ;")
             for k in range(count):
                 lines.append(f"        /*{(k + 2) * 16:04x}*/                   {op} R4, R4, R5 ;")
             blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
+
+
+def _build_synthetic_full_sm90a_sass() -> str:
+    return _build_synthetic_sass_for_sm(90)
 
 
 def _build_synthetic_full_metax_asm() -> str:
@@ -546,7 +587,30 @@ def run_self_test() -> int:
         return 1
     print(f"  [PASS] Case 5: MetaX xcore1002 disassembly parser & all {len(res_mx)} rules verified.")
 
-    print("[SELF-TEST PASSED] All 5 positive & negative static ISA verification checks succeeded.")
+    # 6. Full positive Blackwell Ultra sm_103a verification (wgmma stubbed, tcgen05/tmem/clc active, i8 excluded)
+    sm103_sass = _build_synthetic_sass_for_sm(103) + """
+        Function : _ZN8gpucalib7compute27probe_tcgen05_mma_1sm_kernelILNS0_11Tcgen05KindE10kInt8M128N128K32ELb0EEEvPji
+        /*0000*/                   EXIT ;
+    """
+    _, sm103_kernels = parse_isa_dump(sm103_sass, backend="nvidia")
+    ok_103, res_103, uncov_103 = verify_isa_kernels(sm103_kernels, backend="nvidia", arch="sm_103a")
+    if not ok_103 or uncov_103:
+        print("[SELF-TEST FAIL] Case 6 (Blackwell Ultra sm_103a SASS suite) failed unexpectedly!")
+        for r in res_103:
+            if not r.passed:
+                print(f"  BROKEN SM103 RULE: {r.rule_name} -> {r.detail}")
+        return 1
+    print(f"  [PASS] Case 6: Blackwell Ultra sm_103a rules ({len(res_103)}) verified (incl. wgmma skip & sm_103 i8 skip).")
+
+    # 7. Missing tcgen05 on sm_103a MUST be caught!
+    bad_103_kernels = {k: v for k, v in sm103_kernels.items() if "probe_tcgen05_mma_1sm_kernel" not in k}
+    ok_bad_103, _, _ = verify_isa_kernels(bad_103_kernels, backend="nvidia", arch="sm_103a")
+    if ok_bad_103:
+        print("[SELF-TEST FAIL] Case 7 (missing tcgen05 on sm_103a) was NOT caught!")
+        return 1
+    print("  [PASS] Case 7: Caught missing tcgen05 kernel on sm_103a.")
+
+    print("[SELF-TEST PASSED] All 7 positive & negative static ISA verification checks succeeded.")
     return 0
 
 

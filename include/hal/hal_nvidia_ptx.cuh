@@ -1,11 +1,36 @@
 #pragma once
 
-// NVIDIA PTX Hardware Abstraction Layer Backend (Ampere sm_80 / Ada sm_89 / Hopper sm_90a).
+// NVIDIA PTX Hardware Abstraction Layer Backend
+// Supports Ampere (sm_80), Ada (sm_89), Hopper (sm_90a), and Blackwell / Blackwell Ultra (sm_100a / sm_103a).
 // All inline PTX instructions across the entire calibration suite are centralized here so
 // probe translation units remain 100% free of raw `asm volatile` and architecture bitmasks.
 
 #include <cuda_runtime.h>
 #include <cstdint>
+
+#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#define HAL_NV_HAS_SM90_ONLY 1
+#else
+#define HAL_NV_HAS_SM90_ONLY 0
+#endif
+
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+#define HAL_NV_HAS_SM100_ALL 1
+#else
+#define HAL_NV_HAS_SM100_ALL 0
+#endif
+
+#if defined(__CUDA_ARCH_FEAT_SM103_ALL)
+#define HAL_NV_HAS_SM103_ALL 1
+#else
+#define HAL_NV_HAS_SM103_ALL 0
+#endif
+
+#if HAL_NV_HAS_SM90_ONLY || HAL_NV_HAS_SM100_ALL
+#define HAL_NV_HAS_SM90_OR_SM100 1
+#else
+#define HAL_NV_HAS_SM90_OR_SM100 0
+#endif
 
 namespace gpucalib {
 namespace hal {
@@ -107,7 +132,7 @@ __device__ __forceinline__ uint32_t read_hw_laneid() {
 }
 
 __device__ __forceinline__ uint32_t cluster_ctaid_x() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     uint32_t r;
     asm volatile("mov.u32 %0, %%cluster_ctaid.x;" : "=r"(r));
     return r;
@@ -117,7 +142,7 @@ __device__ __forceinline__ uint32_t cluster_ctaid_x() {
 }
 
 __device__ __forceinline__ uint32_t cluster_nctaid_x() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     uint32_t r;
     asm volatile("mov.u32 %0, %%cluster_nctaid.x;" : "=r"(r));
     return r;
@@ -152,7 +177,7 @@ __device__ __forceinline__ void cta_barrier() {
 }
 
 __device__ __forceinline__ void cluster_barrier() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("barrier.cluster.arrive.aligned;\n\tbarrier.cluster.wait.aligned;\n" ::: "memory");
 #else
     __syncthreads();
@@ -166,7 +191,7 @@ __device__ __forceinline__ void fence_acq_rel_cta() {
 }
 
 __device__ __forceinline__ void fence_acq_rel_cluster() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("fence.acq_rel.cluster;" ::: "memory");
 #elif defined(__CUDA_ARCH__)
     asm volatile("fence.acq_rel.gpu;" ::: "memory");
@@ -192,7 +217,7 @@ __device__ __forceinline__ void fence_sc_cta() {
 }
 
 __device__ __forceinline__ void fence_sc_cluster() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("fence.sc.cluster;" ::: "memory");
 #elif defined(__CUDA_ARCH__)
     asm volatile("fence.sc.gpu;" ::: "memory");
@@ -212,32 +237,32 @@ __device__ __forceinline__ void fence_sc_sys() {
 }
 
 __device__ __forceinline__ void fence_proxy_async_shared() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
 #endif
 }
 
 __device__ __forceinline__ void fence_proxy_async_generic() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("fence.proxy.async;" ::: "memory");
 #endif
 }
 
 __device__ __forceinline__ void fence_proxy_tensormap_release_gpu() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL) && defined(CUDART_VERSION) && (CUDART_VERSION >= 12030)
+#if HAL_NV_HAS_SM90_OR_SM100 && defined(CUDART_VERSION) && (CUDART_VERSION >= 12030)
     asm volatile("fence.proxy.tensormap::generic.release.gpu;" ::: "memory");
-#elif defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#elif HAL_NV_HAS_SM90_OR_SM100
     asm volatile("fence.proxy.async;" ::: "memory");
 #endif
 }
 
 __device__ __forceinline__ void fence_proxy_tensormap_acquire_gpu(const void* map_addr) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL) && defined(CUDART_VERSION) && (CUDART_VERSION >= 12030)
+#if HAL_NV_HAS_SM90_OR_SM100 && defined(CUDART_VERSION) && (CUDART_VERSION >= 12030)
     asm volatile("fence.proxy.tensormap::generic.acquire.gpu [%0], 128;"
                  :: "l"(map_addr) : "memory");
 #else
     (void)map_addr;
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("fence.proxy.async;" ::: "memory");
 #endif
 #endif
@@ -504,6 +529,46 @@ __device__ __forceinline__ void cvt_roundtrip_s32_f32_2ops(float& a) {
 #endif
 }
 
+__device__ __forceinline__ uint16_t cvt_e2m1x4_from_f32(float f0, float f1, float f2, float f3) {
+#if HAL_NV_HAS_SM100_ALL
+    uint16_t out;
+    asm volatile(
+        "{\n\t.reg .b8 b0, b1;\n\t"
+        "cvt.rn.satfinite.e2m1x2.f32 b0, %1, %2;\n\t"
+        "cvt.rn.satfinite.e2m1x2.f32 b1, %3, %4;\n\t"
+        "mov.b16 %0, {b0, b1};\n\t}"
+        : "=h"(out) : "f"(f0), "f"(f1), "f"(f2), "f"(f3));
+    return out;
+#else
+    (void)f2; (void)f3;
+    return static_cast<uint16_t>((static_cast<uint32_t>(f0 != 0.0f) & 0xFu) |
+                                 ((static_cast<uint32_t>(f1 != 0.0f) & 0xFu) << 4));
+#endif
+}
+
+__device__ __forceinline__ void cvt_roundtrip_e2m1x2_3ops(float& a, float& b) {
+#if HAL_NV_HAS_SM100_ALL
+    uint16_t packed;
+    uint32_t f16x2_out;
+    asm volatile(
+        "{\n\t.reg .b8 b0, b1;\n\t"
+        "cvt.rn.satfinite.e2m1x2.f32 b0, %1, %2;\n\t"
+        "mov.b8 b1, 0;\n\t"
+        "mov.b16 %0, {b0, b1};\n\t}"
+        : "=h"(packed) : "f"(a), "f"(b));
+    asm volatile(
+        "{\n\t.reg .b8 b0, b1;\n\t"
+        "mov.b16 {b0, b1}, %1;\n\t"
+        "cvt.rn.f16x2.e2m1x2 %0, b0;\n\t}"
+        : "=r"(f16x2_out) : "h"(packed));
+    asm volatile("cvt.f32.f16 %0, %1;" : "=f"(a) : "h"(static_cast<uint16_t>(f16x2_out & 0xFFFFu)));
+    asm volatile("cvt.f32.f16 %0, %1;" : "=f"(b) : "h"(static_cast<uint16_t>(f16x2_out >> 16)));
+#else
+    a = a * 0.5f + 0.25f;
+    b = b * 0.5f + 0.125f;
+#endif
+}
+
 // ============================================================================
 // 4. SFU Hardware .approx Primitives (SASS MUFU.*)
 // ============================================================================
@@ -523,6 +588,36 @@ __device__ __forceinline__ float sfu_ex2(float x) {
     return y;
 #else
     return exp2f(x);
+#endif
+}
+
+__device__ __forceinline__ uint32_t sfu_ex2_f16x2(uint32_t x) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 750)
+    uint32_t y;
+    asm volatile("ex2.approx.f16x2 %0, %1;" : "=r"(y) : "r"(x));
+    return y;
+#else
+    return x ^ 0x00010001u;
+#endif
+}
+
+__device__ __forceinline__ uint32_t sfu_ex2_bf16x2(uint32_t x) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)
+    uint32_t y;
+    asm volatile("ex2.approx.ftz.bf16x2 %0, %1;" : "=r"(y) : "r"(x));
+    return y;
+#else
+    return x ^ 0x00010001u;
+#endif
+}
+
+__device__ __forceinline__ uint32_t sfu_tanh_bf16x2(uint32_t x) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)
+    uint32_t y;
+    asm volatile("tanh.approx.bf16x2 %0, %1;" : "=r"(y) : "r"(x));
+    return y;
+#else
+    return x ^ 0x00020002u;
 #endif
 }
 
@@ -761,25 +856,25 @@ __device__ __forceinline__ uint64_t make_wgmma_smem_desc(
 }
 
 __device__ __forceinline__ void wgmma_fence() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile("wgmma.fence.sync.aligned;\n" ::: "memory");
 #endif
 }
 
 __device__ __forceinline__ void wgmma_commit() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory");
 #endif
 }
 
 template <int N>
 __device__ __forceinline__ void wgmma_wait() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile("wgmma.wait_group.sync.aligned %0;\n" :: "n"(N) : "memory");
 #endif
 }
 
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
 
 #define HAL_WGMMA_4_REGS "{%0,%1,%2,%3}"
 #define HAL_WGMMA_4_F32(d) "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
@@ -849,10 +944,10 @@ __device__ __forceinline__ void wgmma_wait() {
     "+f"(d[112]), "+f"(d[113]), "+f"(d[114]), "+f"(d[115]), "+f"(d[116]), "+f"(d[117]), "+f"(d[118]), "+f"(d[119]), \
     "+f"(d[120]), "+f"(d[121]), "+f"(d[122]), "+f"(d[123]), "+f"(d[124]), "+f"(d[125]), "+f"(d[126]), "+f"(d[127])
 
-#endif  // __CUDA_ARCH_FEAT_SM90_ALL
+#endif  // HAL_NV_HAS_SM90_ONLY
 
 __device__ __forceinline__ void wgmma_bf16_m64n8k16(float d[4], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %6, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n8k16.f32.bf16.bf16 " HAL_WGMMA_4_REGS ", %4, %5, p, 1, 1, 0, 0;\n\t}"
@@ -863,7 +958,7 @@ __device__ __forceinline__ void wgmma_bf16_m64n8k16(float d[4], uint64_t da, uin
 }
 
 __device__ __forceinline__ void wgmma_bf16_m64n16k16(float d[8], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %10, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16 " HAL_WGMMA_8_REGS ", %8, %9, p, 1, 1, 0, 0;\n\t}"
@@ -874,7 +969,7 @@ __device__ __forceinline__ void wgmma_bf16_m64n16k16(float d[8], uint64_t da, ui
 }
 
 __device__ __forceinline__ void wgmma_bf16_m64n32k16(float d[16], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %18, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n32k16.f32.bf16.bf16 " HAL_WGMMA_16_REGS ", %16, %17, p, 1, 1, 0, 0;\n\t}"
@@ -885,7 +980,7 @@ __device__ __forceinline__ void wgmma_bf16_m64n32k16(float d[16], uint64_t da, u
 }
 
 __device__ __forceinline__ void wgmma_bf16_m64n64k16(float d[32], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %34, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 " HAL_WGMMA_32_REGS ", %32, %33, p, 1, 1, 0, 0;\n\t}"
@@ -896,7 +991,7 @@ __device__ __forceinline__ void wgmma_bf16_m64n64k16(float d[32], uint64_t da, u
 }
 
 __device__ __forceinline__ void wgmma_bf16_m64n128k16(float d[64], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %66, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 " HAL_WGMMA_64_REGS ", %64, %65, p, 1, 1, 0, 0;\n\t}"
@@ -907,7 +1002,7 @@ __device__ __forceinline__ void wgmma_bf16_m64n128k16(float d[64], uint64_t da, 
 }
 
 __device__ __forceinline__ void wgmma_bf16_m64n256k16(float d[128], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %130, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n256k16.f32.bf16.bf16 " HAL_WGMMA_128_REGS ", %128, %129, p, 1, 1, 0, 0;\n\t}"
@@ -918,7 +1013,7 @@ __device__ __forceinline__ void wgmma_bf16_m64n256k16(float d[128], uint64_t da,
 }
 
 __device__ __forceinline__ void wgmma_f16_m64n128k16(float d[64], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %66, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 " HAL_WGMMA_64_REGS ", %64, %65, p, 1, 1, 0, 0;\n\t}"
@@ -929,7 +1024,7 @@ __device__ __forceinline__ void wgmma_f16_m64n128k16(float d[64], uint64_t da, u
 }
 
 __device__ __forceinline__ void wgmma_tf32_m64n128k8(float d[64], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %66, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n128k8.f32.tf32.tf32 " HAL_WGMMA_64_REGS ", %64, %65, p, 1, 1;\n\t}"
@@ -940,7 +1035,7 @@ __device__ __forceinline__ void wgmma_tf32_m64n128k8(float d[64], uint64_t da, u
 }
 
 __device__ __forceinline__ void wgmma_e4m3_m64n128k32_f32(float d[64], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %66, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n128k32.f32.e4m3.e4m3 " HAL_WGMMA_64_REGS ", %64, %65, p, 1, 1;\n\t}"
@@ -951,7 +1046,7 @@ __device__ __forceinline__ void wgmma_e4m3_m64n128k32_f32(float d[64], uint64_t 
 }
 
 __device__ __forceinline__ void wgmma_e4m3_m64n256k32_f32(float d[128], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %130, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n256k32.f32.e4m3.e4m3 " HAL_WGMMA_128_REGS ", %128, %129, p, 1, 1;\n\t}"
@@ -962,7 +1057,7 @@ __device__ __forceinline__ void wgmma_e4m3_m64n256k32_f32(float d[128], uint64_t
 }
 
 __device__ __forceinline__ void wgmma_e4m3_m64n128k32_f16(uint32_t d[32], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %34, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n128k32.f16.e4m3.e4m3 " HAL_WGMMA_32_REGS ", %32, %33, p, 1, 1;\n\t}"
@@ -973,13 +1068,361 @@ __device__ __forceinline__ void wgmma_e4m3_m64n128k32_f16(uint32_t d[32], uint64
 }
 
 __device__ __forceinline__ void wgmma_s8_m64n128k32_s32(int32_t d[64], uint64_t da, uint64_t db, int scale_d = 1) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_ONLY
     asm volatile(
         "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %66, 0;\n\t"
         "wgmma.mma_async.sync.aligned.m64n128k32.s32.s8.s8 " HAL_WGMMA_64_REGS ", %64, %65, p;\n\t}"
         : HAL_WGMMA_64_S32(d) : "l"(da), "l"(db), "r"(scale_d));
 #else
     (void)da; (void)db; (void)scale_d; d[0] += 1;
+#endif
+}
+
+// ============================================================================
+// 5b. Blackwell (sm_100a / sm_103a) 5th-Gen Tensor Core (tcgen05) & TMEM HAL
+// ============================================================================
+
+enum class Tcgen05SmemSwizzle : uint64_t {
+    kNone        = 0,
+    k128B_Base32 = 1,
+    k128B        = 2,
+    k64B         = 4,
+    k32B         = 6
+};
+
+__device__ __forceinline__ uint64_t make_tcgen05_smem_desc(
+    const void* smem_ptr,
+    uint32_t leading_byte_offset = 16,
+    uint32_t stride_byte_offset = 128,
+    Tcgen05SmemSwizzle layout = Tcgen05SmemSwizzle::kNone) {
+    uint32_t smem_u32 = cvta_smem_u32(smem_ptr);
+    uint64_t desc = 0;
+    desc |= static_cast<uint64_t>((smem_u32 & 0x3FFFFu) >> 4);
+    desc |= static_cast<uint64_t>((leading_byte_offset >> 4) & 0x3FFFu) << 16;
+    desc |= static_cast<uint64_t>((stride_byte_offset >> 4) & 0x3FFFu) << 32;
+    desc |= (1ULL << 46);  // Version field = 1 required on Blackwell sm_100+
+    desc |= (static_cast<uint64_t>(layout) & 0x7ULL) << 61;
+    return desc;
+}
+
+__device__ __forceinline__ uint32_t make_tcgen05_instr_desc(
+    uint32_t c_fmt, uint32_t a_fmt, uint32_t b_fmt,
+    uint32_t m_dim, uint32_t n_dim,
+    uint32_t a_major = 0u, uint32_t b_major = 0u,
+    bool neg_a = false, bool neg_b = false) {
+    uint32_t idesc = 0;
+    idesc |= (c_fmt & 0x3u) << 4;
+    idesc |= (a_fmt & 0x7u) << 7;
+    idesc |= (b_fmt & 0x7u) << 10;
+    if (neg_a) idesc |= (1u << 13);
+    if (neg_b) idesc |= (1u << 14);
+    idesc |= (a_major & 0x1u) << 15;
+    idesc |= (b_major & 0x1u) << 16;
+    idesc |= ((n_dim >> 3) & 0x3Fu) << 17;
+    idesc |= ((m_dim >> 4) & 0x1Fu) << 24;
+    return idesc;
+}
+
+__device__ __forceinline__ uint32_t make_tcgen05_mx_instr_desc(
+    uint32_t a_fmt, uint32_t b_fmt,
+    uint32_t m_dim, uint32_t n_dim,
+    uint32_t scale_fmt = 0u,  // 0 = UE4M3 (NVFP4), 1 = UE8M0 (MXFP)
+    uint32_t a_sf_id = 0u, uint32_t b_sf_id = 0u,
+    uint32_t a_major = 0u, uint32_t b_major = 0u) {
+    uint32_t idesc = 0;
+    idesc |= (b_sf_id & 0x3u) << 4;
+    idesc |= (a_fmt & 0x7u) << 7;
+    idesc |= (b_fmt & 0x7u) << 10;
+    idesc |= (a_major & 0x1u) << 15;
+    idesc |= (b_major & 0x1u) << 16;
+    idesc |= ((n_dim >> 3) & 0x3Fu) << 17;
+    idesc |= (scale_fmt & 0x3u) << 23;
+    idesc |= ((m_dim >> 7) & 0x3u) << 27;
+    idesc |= (a_sf_id & 0x3u) << 29;
+    return idesc;
+}
+
+__device__ __forceinline__ void tcgen05_alloc_1sm(uint32_t s_tmem_addr, uint32_t num_cols) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%0], %1;"
+                 :: "r"(s_tmem_addr), "r"(num_cols) : "memory");
+#else
+    *host_stub_smem_ptr<uint32_t>(s_tmem_addr) = 0u;
+    (void)num_cols;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_alloc_2sm(uint32_t s_tmem_addr, uint32_t num_cols) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.alloc.cta_group::2.sync.aligned.shared::cta.b32 [%0], %1;"
+                 :: "r"(s_tmem_addr), "r"(num_cols) : "memory");
+#else
+    *host_stub_smem_ptr<uint32_t>(s_tmem_addr) = 0u;
+    (void)num_cols;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_dealloc_1sm(uint32_t tmem_base_col, uint32_t num_cols) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.dealloc.cta_group::1.sync.aligned.b32 %0, %1;"
+                 :: "r"(tmem_base_col), "r"(num_cols) : "memory");
+#else
+    (void)tmem_base_col; (void)num_cols;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_dealloc_2sm(uint32_t tmem_base_col, uint32_t num_cols) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.dealloc.cta_group::2.sync.aligned.b32 %0, %1;"
+                 :: "r"(tmem_base_col), "r"(num_cols) : "memory");
+#else
+    (void)tmem_base_col; (void)num_cols;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_relinquish_alloc_permit_1sm() {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;" ::: "memory");
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_relinquish_alloc_permit_2sm() {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.relinquish_alloc_permit.cta_group::2.sync.aligned;" ::: "memory");
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_fence_before_thread_sync() {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.fence::before_thread_sync;" ::: "memory");
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_fence_after_thread_sync() {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.fence::after_thread_sync;" ::: "memory");
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_wait_ld() {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_wait_st() {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.wait::st.sync.aligned;" ::: "memory");
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_cp_32x128b_warpx4_1sm(uint32_t tmem_addr, uint64_t smem_desc) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.cp.cta_group::1.32x128b.warpx4 [%0], %1;"
+                 :: "r"(tmem_addr), "l"(smem_desc) : "memory");
+#else
+    (void)tmem_addr; (void)smem_desc;
+#endif
+}
+
+__device__ __forceinline__ uint32_t tcgen05_ld_32x32b_x1(uint32_t tmem_addr) {
+#if HAL_NV_HAS_SM100_ALL
+    uint32_t r0;
+    asm volatile("tcgen05.ld.sync.aligned.32x32b.x1.b32 {%0}, [%1];"
+                 : "=r"(r0) : "r"(tmem_addr) : "memory");
+    return r0;
+#else
+    return tmem_addr ^ 0x1u;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_ld_32x32b_x4(uint32_t out[4], uint32_t tmem_addr) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.ld.sync.aligned.32x32b.x4.b32 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(out[0]), "=r"(out[1]), "=r"(out[2]), "=r"(out[3])
+                 : "r"(tmem_addr) : "memory");
+#else
+    out[0] ^= tmem_addr; out[1] ^= 1u; out[2] ^= 2u; out[3] ^= 3u;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_ld_32x32b_x16(uint32_t out[16], uint32_t tmem_addr) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "tcgen05.ld.sync.aligned.32x32b.x16.b32 "
+        "{%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15}, [%16];"
+        : "=r"(out[0]), "=r"(out[1]), "=r"(out[2]), "=r"(out[3]),
+          "=r"(out[4]), "=r"(out[5]), "=r"(out[6]), "=r"(out[7]),
+          "=r"(out[8]), "=r"(out[9]), "=r"(out[10]), "=r"(out[11]),
+          "=r"(out[12]), "=r"(out[13]), "=r"(out[14]), "=r"(out[15])
+        : "r"(tmem_addr) : "memory");
+#else
+    for (int i = 0; i < 16; ++i) out[i] ^= (tmem_addr + static_cast<uint32_t>(i));
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_st_32x32b_x1(uint32_t tmem_addr, uint32_t v0) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.st.sync.aligned.32x32b.x1.b32 [%0], {%1};"
+                 :: "r"(tmem_addr), "r"(v0) : "memory");
+#else
+    (void)tmem_addr; (void)v0;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_st_32x32b_x4(
+    uint32_t tmem_addr, uint32_t v0, uint32_t v1, uint32_t v2, uint32_t v3) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.st.sync.aligned.32x32b.x4.b32 [%0], {%1,%2,%3,%4};"
+                 :: "r"(tmem_addr), "r"(v0), "r"(v1), "r"(v2), "r"(v3) : "memory");
+#else
+    (void)tmem_addr; (void)v0; (void)v1; (void)v2; (void)v3;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_commit_mbar_1sm(uint32_t s_mbar) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%0];"
+                 :: "r"(s_mbar) : "memory");
+#else
+    (void)s_mbar;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_commit_mbar_2sm(uint32_t s_mbar) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.commit.cta_group::2.mbarrier::arrive::one.shared::cluster.b64 [%0];"
+                 :: "r"(s_mbar) : "memory");
+#else
+    (void)s_mbar;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_f16_1sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %4, 0;\n\t"
+        "tcgen05.mma.cta_group::1.kind::f16 [%0], %1, %2, %3, p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_f16_2sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %4, 0;\n\t"
+        "tcgen05.mma.cta_group::2.kind::f16 [%0], %1, %2, %3, p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_tf32_1sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %4, 0;\n\t"
+        "tcgen05.mma.cta_group::1.kind::tf32 [%0], %1, %2, %3, p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_tf32_2sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %4, 0;\n\t"
+        "tcgen05.mma.cta_group::2.kind::tf32 [%0], %1, %2, %3, p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_f8f6f4_1sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %4, 0;\n\t"
+        "tcgen05.mma.cta_group::1.kind::f8f6f4 [%0], %1, %2, %3, p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_f8f6f4_2sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %4, 0;\n\t"
+        "tcgen05.mma.cta_group::2.kind::f8f6f4 [%0], %1, %2, %3, p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_i8_1sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL && !HAL_NV_HAS_SM103_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %4, 0;\n\t"
+        "tcgen05.mma.cta_group::1.kind::i8 [%0], %1, %2, %3, p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_i8_2sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL && !HAL_NV_HAS_SM103_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %4, 0;\n\t"
+        "tcgen05.mma.cta_group::2.kind::i8 [%0], %1, %2, %3, p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_mxf4nvf4_1sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc,
+    uint32_t tmem_sfa, uint32_t tmem_sfb, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %6, 0;\n\t"
+        "tcgen05.mma.cta_group::1.kind::mxf4nvf4.block_scale.scale_vec::4X "
+        "[%0], %1, %2, %3, [%4], [%5], p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc),
+           "r"(tmem_sfa), "r"(tmem_sfb), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc;
+    (void)tmem_sfa; (void)tmem_sfb; (void)enable_d;
+#endif
+}
+
+__device__ __forceinline__ void tcgen05_mma_mxf4nvf4_2sm(
+    uint32_t tmem_d, uint64_t desc_a, uint64_t desc_b, uint32_t idesc,
+    uint32_t tmem_sfa, uint32_t tmem_sfb, int enable_d = 1) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "{\n\t.reg .pred p;\n\tsetp.ne.b32 p, %6, 0;\n\t"
+        "tcgen05.mma.cta_group::2.kind::mxf4nvf4.block_scale.scale_vec::4X "
+        "[%0], %1, %2, %3, [%4], [%5], p;\n\t}"
+        :: "r"(tmem_d), "l"(desc_a), "l"(desc_b), "r"(idesc),
+           "r"(tmem_sfa), "r"(tmem_sfb), "r"(enable_d) : "memory");
+#else
+    (void)tmem_d; (void)desc_a; (void)desc_b; (void)idesc;
+    (void)tmem_sfa; (void)tmem_sfb; (void)enable_d;
 #endif
 }
 
@@ -1190,7 +1633,7 @@ __device__ __forceinline__ void st_shared_v4(uint32_t smem_addr, const uint4& v)
 }
 
 __device__ __forceinline__ uint32_t mapa_shared_cluster(uint32_t local_smem_u32, uint32_t target_cta_rank) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     uint32_t out;
     asm volatile("mapa.shared::cluster.u32 %0, %1, %2;"
                  : "=r"(out) : "r"(local_smem_u32), "r"(target_cta_rank));
@@ -1202,7 +1645,7 @@ __device__ __forceinline__ uint32_t mapa_shared_cluster(uint32_t local_smem_u32,
 }
 
 __device__ __forceinline__ uint32_t ld_shared_cluster_u32(uint32_t remote_smem_addr) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     uint32_t v;
     asm volatile("ld.shared::cluster.u32 %0, [%1];" : "=r"(v) : "r"(remote_smem_addr));
     return v;
@@ -1212,7 +1655,7 @@ __device__ __forceinline__ uint32_t ld_shared_cluster_u32(uint32_t remote_smem_a
 }
 
 __device__ __forceinline__ uint4 ld_shared_cluster_v4(uint32_t remote_smem_addr) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     uint4 v;
     asm volatile("ld.shared::cluster.v4.u32 {%0,%1,%2,%3}, [%4];"
                  : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "r"(remote_smem_addr));
@@ -1223,7 +1666,7 @@ __device__ __forceinline__ uint4 ld_shared_cluster_v4(uint32_t remote_smem_addr)
 }
 
 __device__ __forceinline__ void st_shared_cluster_v4(uint32_t remote_smem_addr, const uint4& v) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("st.shared::cluster.v4.u32 [%0], {%1,%2,%3,%4};"
                  :: "r"(remote_smem_addr), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w) : "memory");
 #else
@@ -1395,7 +1838,7 @@ __device__ __forceinline__ void ldmatrix_m8n8_x4_trans(
 
 __device__ __forceinline__ void stmatrix_m8n8_x4(
     uint32_t s_addr, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1,%2,%3,%4};"
                  :: "r"(s_addr), "r"(r0), "r"(r1), "r"(r2), "r"(r3) : "memory");
 #else
@@ -1405,7 +1848,7 @@ __device__ __forceinline__ void stmatrix_m8n8_x4(
 
 __device__ __forceinline__ void stmatrix_m8n8_x4_trans(
     uint32_t s_addr, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("stmatrix.sync.aligned.m8n8.x4.trans.shared.b16 [%0], {%1,%2,%3,%4};"
                  :: "r"(s_addr), "r"(r0), "r"(r1), "r"(r2), "r"(r3) : "memory");
 #else
@@ -1450,11 +1893,11 @@ __device__ __forceinline__ uint32_t wave_shfl_up(uint32_t val, int delta) {
 }
 
 // ============================================================================
-// 9. Hopper TMA & MBarrier Primitives (sm_90a)
+// 9. Hopper / Blackwell TMA, MBarrier, Async Store & CLC Primitives
 // ============================================================================
 
 __device__ __forceinline__ void mbarrier_init(uint32_t s_mbar, uint32_t arrive_count = 1u) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" :: "r"(s_mbar), "r"(arrive_count) : "memory");
 #else
     (void)s_mbar; (void)arrive_count;
@@ -1462,7 +1905,7 @@ __device__ __forceinline__ void mbarrier_init(uint32_t s_mbar, uint32_t arrive_c
 }
 
 __device__ __forceinline__ void mbarrier_arrive_expect_tx(uint32_t s_mbar, uint32_t tx_bytes) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     uint64_t state_unused;
     asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 %0, [%1], %2;"
                  : "=l"(state_unused) : "r"(s_mbar), "r"(tx_bytes) : "memory");
@@ -1472,7 +1915,7 @@ __device__ __forceinline__ void mbarrier_arrive_expect_tx(uint32_t s_mbar, uint3
 }
 
 __device__ __forceinline__ void mbarrier_wait_parity(uint32_t s_mbar, uint32_t phase_parity) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile(
         "{\n\t"
         ".reg .pred P1;\n\t"
@@ -1488,7 +1931,7 @@ __device__ __forceinline__ void mbarrier_wait_parity(uint32_t s_mbar, uint32_t p
 
 __device__ __forceinline__ void tma_g2s_bulk_1d(
     uint32_t s_dst, const void* g_src, uint32_t tile_bytes, uint32_t s_mbar) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile(
         "cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
         :: "r"(s_dst), "l"(g_src), "r"(tile_bytes), "r"(s_mbar) : "memory");
@@ -1499,7 +1942,7 @@ __device__ __forceinline__ void tma_g2s_bulk_1d(
 
 __device__ __forceinline__ void tma_g2s_multicast_1d(
     uint32_t s_dst, const void* g_src, uint32_t slice_bytes, uint32_t s_mbar, uint16_t cta_mask) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile(
         "cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes.multicast::cluster "
         "[%0], [%1], %2, [%3], %4;"
@@ -1511,7 +1954,7 @@ __device__ __forceinline__ void tma_g2s_multicast_1d(
 
 __device__ __forceinline__ void tma_g2s_tensor_2d(
     uint32_t s_dst, uint64_t map_addr, int tx, int ty, uint32_t s_mbar) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile(
         "cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes "
         "[%0], [%1, {%2, %3}], [%4];"
@@ -1524,7 +1967,7 @@ __device__ __forceinline__ void tma_g2s_tensor_2d(
 __device__ __forceinline__ void tma_g2s_im2col_4d(
     uint32_t s_dst, uint64_t map_addr, int c, int w, int h, int n,
     uint16_t off_w, uint16_t off_h, uint32_t s_mbar) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile(
         "cp.async.bulk.tensor.4d.shared::cluster.global.im2col.mbarrier::complete_tx::bytes "
         "[%0], [%1, {%2, %3, %4, %5}], [%6], {%7, %8};"
@@ -1538,7 +1981,7 @@ __device__ __forceinline__ void tma_g2s_im2col_4d(
 
 __device__ __forceinline__ void tma_dsmem_bulk_copy(
     uint32_t remote_dst_smem, uint32_t local_src_smem, uint32_t bytes, uint32_t remote_mbar) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile(
         "cp.async.bulk.shared::cluster.shared::cta.mbarrier::complete_tx::bytes "
         "[%0], [%1], %2, [%3];"
@@ -1548,8 +1991,22 @@ __device__ __forceinline__ void tma_dsmem_bulk_copy(
 #endif
 }
 
+__device__ __forceinline__ void st_async_shared_cluster_v4(
+    uint32_t remote_smem_addr, const uint4& v, uint32_t remote_mbar) {
+#if HAL_NV_HAS_SM90_OR_SM100
+    asm volatile(
+        "st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.v4.u32 "
+        "[%0], {%1,%2,%3,%4}, [%5];"
+        :: "r"(remote_smem_addr), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w), "r"(remote_mbar)
+        : "memory");
+#else
+    st_shared_v4(remote_smem_addr, v);
+    (void)remote_mbar;
+#endif
+}
+
 __device__ __forceinline__ void tma_s2g_bulk_1d(void* g_dst, uint32_t s_src, uint32_t tile_bytes) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("cp.async.bulk.global.shared::cta.bulk_group [%0], [%1], %2;"
                  :: "l"(g_dst), "r"(s_src), "r"(tile_bytes) : "memory");
 #else
@@ -1558,7 +2015,7 @@ __device__ __forceinline__ void tma_s2g_bulk_1d(void* g_dst, uint32_t s_src, uin
 }
 
 __device__ __forceinline__ void tma_s2g_reduce_add_f32(float* g_dst, uint32_t s_src, uint32_t tile_bytes) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("cp.reduce.async.bulk.global.shared::cta.bulk_group.add.f32 [%0], [%1], %2;"
                  :: "l"(g_dst), "r"(s_src), "r"(tile_bytes) : "memory");
 #else
@@ -1567,22 +2024,50 @@ __device__ __forceinline__ void tma_s2g_reduce_add_f32(float* g_dst, uint32_t s_
 }
 
 __device__ __forceinline__ void tma_bulk_commit_group() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("cp.async.bulk.commit_group;" ::: "memory");
 #endif
 }
 
 template <int KeepGroups>
 __device__ __forceinline__ void tma_bulk_wait_group_read() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("cp.async.bulk.wait_group.read %0;" :: "n"(KeepGroups) : "memory");
 #endif
 }
 
 template <int KeepGroups>
 __device__ __forceinline__ void tma_bulk_wait_group() {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("cp.async.bulk.wait_group %0;" :: "n"(KeepGroups) : "memory");
+#endif
+}
+
+__device__ __forceinline__ void clc_try_cancel_1sm(uint32_t s_resp_b128, uint32_t s_mbar) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile(
+        "clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128 "
+        "[%0], [%1];"
+        :: "r"(s_resp_b128), "r"(s_mbar) : "memory");
+#else
+    uint4* p = host_stub_smem_ptr<uint4>(s_resp_b128);
+    *p = make_uint4(0u, 0u, 0u, 0u);
+    (void)s_mbar;
+#endif
+}
+
+__device__ __forceinline__ uint32_t clc_query_cancel_is_canceled(const uint4& resp) {
+#if HAL_NV_HAS_SM100_ALL
+    uint32_t pred_u32;
+    asm volatile(
+        "{\n\t.reg .b128 r128;\n\t.reg .pred p;\n\t"
+        "mov.b128 r128, {%1, %2, %3, %4};\n\t"
+        "clusterlaunchcontrol.query_cancel.is_canceled.pred.b128 p, r128;\n\t"
+        "selp.u32 %0, 1, 0, p;\n\t}"
+        : "=r"(pred_u32) : "r"(resp.x), "r"(resp.y), "r"(resp.z), "r"(resp.w));
+    return pred_u32;
+#else
+    return resp.x & 1u;
 #endif
 }
 
@@ -1611,7 +2096,7 @@ __device__ __forceinline__ uint32_t ld_relaxed_cta_u32(const uint32_t* p) {
 }
 
 __device__ __forceinline__ uint32_t ld_relaxed_cluster_u32(const uint32_t* p) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     uint32_t v;
     asm volatile("ld.relaxed.cluster.global.u32 %0, [%1];" : "=r"(v) : "l"(p));
     return v;
@@ -1651,7 +2136,7 @@ __device__ __forceinline__ uint32_t ld_acquire_cta_u32(const uint32_t* p) {
 }
 
 __device__ __forceinline__ uint32_t ld_acquire_cluster_u32(const uint32_t* p) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     uint32_t v;
     asm volatile("ld.acquire.cluster.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
@@ -1769,7 +2254,7 @@ __device__ __forceinline__ void mmio_doorbell_write_u64(uint64_t* uar_addr, uint
 }
 
 __device__ __forceinline__ float multimem_ld_reduce_add_f32(float* mc_va) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     float out;
     asm volatile("multimem.ld_reduce.relaxed.sys.global.add.f32 %0, [%1];"
                  : "=f"(out) : "l"(mc_va) : "memory");
@@ -1780,7 +2265,7 @@ __device__ __forceinline__ float multimem_ld_reduce_add_f32(float* mc_va) {
 }
 
 __device__ __forceinline__ void multimem_st_v4_f32(float* mc_va, float v0, float v1, float v2, float v3) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
     asm volatile("multimem.st.relaxed.sys.global.v4.f32 [%0], {%1,%2,%3,%4};"
                  :: "l"(mc_va), "f"(v0), "f"(v1), "f"(v2), "f"(v3) : "memory");
 #else
@@ -1965,7 +2450,7 @@ __device__ __forceinline__ uint32_t exec_scoped_atomic_u32(uint32_t* ptr) {
     if constexpr (Spec == ScopedAtomicSpec::kAtom_Relaxed_Cta) {
         asm volatile("atom.relaxed.cta.global.add.u32 %0, [%1], 1;" : "=r"(ret) : "l"(ptr) : "memory");
     } else if constexpr (Spec == ScopedAtomicSpec::kAtom_Relaxed_Cluster) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
         asm volatile("atom.relaxed.cluster.global.add.u32 %0, [%1], 1;" : "=r"(ret) : "l"(ptr) : "memory");
 #else
         asm volatile("atom.relaxed.gpu.global.add.u32 %0, [%1], 1;" : "=r"(ret) : "l"(ptr) : "memory");
@@ -1977,7 +2462,7 @@ __device__ __forceinline__ uint32_t exec_scoped_atomic_u32(uint32_t* ptr) {
     } else if constexpr (Spec == ScopedAtomicSpec::kAtom_AcqRel_Cta) {
         asm volatile("atom.acq_rel.cta.global.add.u32 %0, [%1], 1;" : "=r"(ret) : "l"(ptr) : "memory");
     } else if constexpr (Spec == ScopedAtomicSpec::kAtom_AcqRel_Cluster) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
         asm volatile("atom.acq_rel.cluster.global.add.u32 %0, [%1], 1;" : "=r"(ret) : "l"(ptr) : "memory");
 #else
         asm volatile("atom.acq_rel.gpu.global.add.u32 %0, [%1], 1;" : "=r"(ret) : "l"(ptr) : "memory");
@@ -1989,7 +2474,7 @@ __device__ __forceinline__ uint32_t exec_scoped_atomic_u32(uint32_t* ptr) {
     } else if constexpr (Spec == ScopedAtomicSpec::kRed_Relaxed_Cta) {
         asm volatile("red.relaxed.cta.global.add.u32 [%0], 1;" :: "l"(ptr) : "memory");
     } else if constexpr (Spec == ScopedAtomicSpec::kRed_Relaxed_Cluster) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
         asm volatile("red.relaxed.cluster.global.add.u32 [%0], 1;" :: "l"(ptr) : "memory");
 #else
         asm volatile("red.relaxed.gpu.global.add.u32 [%0], 1;" :: "l"(ptr) : "memory");
@@ -2001,7 +2486,7 @@ __device__ __forceinline__ uint32_t exec_scoped_atomic_u32(uint32_t* ptr) {
     } else if constexpr (Spec == ScopedAtomicSpec::kRed_Release_Cta) {
         asm volatile("red.release.cta.global.add.u32 [%0], 1;" :: "l"(ptr) : "memory");
     } else if constexpr (Spec == ScopedAtomicSpec::kRed_Release_Cluster) {
-#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+#if HAL_NV_HAS_SM90_OR_SM100
         asm volatile("red.release.cluster.global.add.u32 [%0], 1;" :: "l"(ptr) : "memory");
 #else
         asm volatile("red.release.gpu.global.add.u32 [%0], 1;" :: "l"(ptr) : "memory");

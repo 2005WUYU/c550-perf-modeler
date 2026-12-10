@@ -28,7 +28,9 @@ enum class RooflinePipe : int {
     kBf16x2Simd,
     kSfuEx2,
     kTensorCoreBf16,
-    kHopperWgmmaBf16
+    kHopperWgmmaBf16,
+    kBlackwellTcgen05Bf16,
+    kBlackwellTcgen05Fp4
 };
 
 template <RooflineMemTier Tier, RooflineIoMix IoMix, RooflinePipe Pipe, int KSteps>
@@ -38,12 +40,50 @@ __global__ void probe_roofline_sweep_kernel(
     uint4* __restrict__ gmem_dst,
     size_t mask_or_limit, int smem_loops,
     uint32_t* sink) {
-    alignas(1024) __shared__ uint4 smem_buf[512];  // 8 KB (also serves as WGMMA A/B tiles)
+    constexpr bool kIsTcgen05 =
+        (Pipe == RooflinePipe::kBlackwellTcgen05Bf16 || Pipe == RooflinePipe::kBlackwellTcgen05Fp4);
+    alignas(1024) __shared__ uint4 smem_buf[768];  // 12 KB (A=4KB, B=8KB)
+    alignas(128)  __shared__ uint32_t smem_sf[256];
+    __shared__ uint32_t s_tmem_addr;
+    alignas(8) __shared__ uint64_t s_mbar;
+
     const uint32_t tid = threadIdx.x;
-    if constexpr (Tier == RooflineMemTier::kSharedMem || Pipe == RooflinePipe::kHopperWgmmaBf16) {
+    if constexpr (Tier == RooflineMemTier::kSharedMem || Pipe == RooflinePipe::kHopperWgmmaBf16 || kIsTcgen05) {
         smem_buf[tid & 511u] = make_uint4(0x3c003c00u + tid, 0x3c003c00u, 0x3c003c00u, 0x3c003c00u);
-        smem_buf[(tid + 256u) & 511u] = make_uint4(0x3c003c00u, 0x3c003c00u + tid, 0x3c003c00u, 0x3c003c00u);
+        smem_buf[256u + (tid & 511u)] = make_uint4(0x3c003c00u, 0x3c003c00u + tid, 0x3c003c00u, 0x3c003c00u);
+        if constexpr (kIsTcgen05) {
+            if (tid < 256u) smem_sf[tid] = 0x38383838u;
+            if (tid == 0u) {
+                s_tmem_addr = 0u;
+                hal::mbarrier_init(hal::cvta_smem_u32(&s_mbar), 1u);
+            }
+        }
         hal::cta_barrier();
+    }
+
+    uint32_t tc5_tmem_base = 0u;
+    uint32_t tc5_tmem_sfa = 0u;
+    uint32_t tc5_tmem_sfb = 0u;
+    uint32_t tc5_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
+    uint32_t tc5_phase = 0u;
+    if constexpr (kIsTcgen05) {
+        if (hal::wave_id_in_cta() == 0u) {
+            hal::tcgen05_alloc_1sm(hal::cvta_smem_u32(&s_tmem_addr), 256u);
+        }
+        hal::cta_barrier();
+        tc5_tmem_base = s_tmem_addr;
+        tc5_tmem_sfa = tc5_tmem_base + 128u;
+        tc5_tmem_sfb = tc5_tmem_base + 192u;
+        if constexpr (Pipe == RooflinePipe::kBlackwellTcgen05Fp4) {
+            if (hal::wave_id_in_cta() == 0u) {
+                const uint64_t sf_desc = hal::make_tcgen05_smem_desc(
+                    smem_sf, 16, 128, hal::Tcgen05SmemSwizzle::kNone);
+                hal::tcgen05_cp_32x128b_warpx4_1sm(tc5_tmem_sfa, sf_desc);
+                hal::tcgen05_cp_32x128b_warpx4_1sm(tc5_tmem_sfb, sf_desc);
+            }
+            hal::cta_barrier();
+        }
+        if (tid == 0u) hal::tcgen05_fence_after_thread_sync();
     }
 
     float f0 = 1.0f, f1 = 1.1f, f2 = 1.2f, f3 = 1.3f;
@@ -58,7 +98,12 @@ __global__ void probe_roofline_sweep_kernel(
     for (int r = 0; r < kWgmmaRegs; ++r) wg_d[r] = 0.0f;
     const uint64_t wg_da = hal::make_wgmma_smem_desc(&smem_buf[0], 16, 128, hal::WgmmaSwizzle::k128B);
     const uint64_t wg_db = hal::make_wgmma_smem_desc(&smem_buf[256], 16, 128, hal::WgmmaSwizzle::k128B);
-    (void)wg_da; (void)wg_db;
+    const uint64_t tc5_da = hal::make_tcgen05_smem_desc(&smem_buf[0], 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint64_t tc5_db = hal::make_tcgen05_smem_desc(&smem_buf[256], 16, 128, hal::Tcgen05SmemSwizzle::k128B);
+    const uint32_t tc5_idesc = (Pipe == RooflinePipe::kBlackwellTcgen05Fp4)
+        ? hal::make_tcgen05_mx_instr_desc(1u, 1u, 128u, 128u, 0u, 0u, 0u)
+        : hal::make_tcgen05_instr_desc(1u, 1u, 1u, 128u, 128u);
+    (void)wg_da; (void)wg_db; (void)tc5_da; (void)tc5_db; (void)tc5_idesc;
 
     auto compute_body = [&](uint4 v) {
         if constexpr (KSteps == 0) {
@@ -115,14 +160,39 @@ __global__ void probe_roofline_sweep_kernel(
             }
             hal::wgmma_commit();
             hal::wgmma_wait<0>();
+        } else if constexpr (Pipe == RooflinePipe::kBlackwellTcgen05Bf16) {
+            smem_buf[tid & 255u].x = v.x;
+            if (tid == 0u) {
+                #pragma unroll
+                for (int k = 0; k < KSteps; ++k) {
+                    hal::tcgen05_mma_f16_1sm(tc5_tmem_base, tc5_da, tc5_db, tc5_idesc, 1);
+                }
+                hal::tcgen05_commit_mbar_1sm(tc5_mbar_u32);
+                hal::mbarrier_wait_parity(tc5_mbar_u32, tc5_phase);
+                tc5_phase ^= 1u;
+            }
+        } else if constexpr (Pipe == RooflinePipe::kBlackwellTcgen05Fp4) {
+            smem_buf[tid & 255u].x = v.x;
+            if (tid == 0u) {
+                #pragma unroll
+                for (int k = 0; k < KSteps; ++k) {
+                    hal::tcgen05_mma_mxf4nvf4_1sm(
+                        tc5_tmem_base, tc5_da, tc5_db, tc5_idesc, tc5_tmem_sfa, tc5_tmem_sfb, 1);
+                }
+                hal::tcgen05_commit_mbar_1sm(tc5_mbar_u32);
+                hal::mbarrier_wait_parity(tc5_mbar_u32, tc5_phase);
+                tc5_phase ^= 1u;
+            }
         }
     };
 
     if constexpr (Tier == RooflineMemTier::kHbmStream) {
-        //Note: For WarpGroup WGMMA, ensure CTA-uniform loop count so all 128 threads execute wgmma together
+        // Note: For WarpGroup WGMMA / tcgen05, ensure CTA-uniform loop count
         const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
         const size_t aligned_limit =
-            (Pipe == RooflinePipe::kHopperWgmmaBf16) ? ((mask_or_limit / blockDim.x) * blockDim.x) : mask_or_limit;
+            (Pipe == RooflinePipe::kHopperWgmmaBf16 || kIsTcgen05)
+                ? ((mask_or_limit / blockDim.x) * blockDim.x)
+                : mask_or_limit;
         size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + tid;
         for (size_t i = idx; i < aligned_limit; i += stride) {
             const uint4 v0 = hal::ld_global_cg_v4(gmem_src0 + i);
@@ -163,10 +233,23 @@ __global__ void probe_roofline_sweep_kernel(
         }
     }
 
+    uint32_t tc5_drain = 0u;
+    if constexpr (kIsTcgen05) {
+        hal::cta_barrier();
+        if (hal::wave_id_in_cta() == 0u) {
+            tc5_drain = hal::tcgen05_ld_32x32b_x1(tc5_tmem_base);
+            hal::tcgen05_wait_ld();
+        }
+        hal::cta_barrier();
+        if (hal::wave_id_in_cta() == 0u) {
+            hal::tcgen05_dealloc_1sm(tc5_tmem_base, 256u);
+        }
+    }
+
     uint32_t out_mix = hal::bitcast_f32_to_u32(
                            f0 + f1 + f2 + f3 + tc_d[0] + tc_d[1] + tc_d[2] + tc_d[3] +
                            wg_d[0] + wg_d[kWgmmaRegs - 1]) ^
-                       h0 ^ h1 ^ h2 ^ h3;
+                       h0 ^ h1 ^ h2 ^ h3 ^ tc5_drain;
     hal::prevent_dce_u32(out_mix, sink);
 }
 
@@ -184,8 +267,12 @@ RooflinePoint run_single_roofline_point(
     const DeviceBuffer<uint4>& d_src1,
     DeviceBuffer<uint4>& d_dst,
     size_t l2_mask, DeviceBuffer<uint32_t>& d_sink) {
-    constexpr int kThreads = 256;
-    const int blocks = (Pipe == RooflinePipe::kHopperWgmmaBf16) ? (ctx.sm_count() * 2) : (ctx.sm_count() * 4);
+    constexpr bool kIsTcgen05 =
+        (Pipe == RooflinePipe::kBlackwellTcgen05Bf16 || Pipe == RooflinePipe::kBlackwellTcgen05Fp4);
+    constexpr int kThreads = kIsTcgen05 ? 128 : 256;
+    const int blocks = kIsTcgen05 ? ctx.sm_count()
+                                  : ((Pipe == RooflinePipe::kHopperWgmmaBf16) ? (ctx.sm_count() * 2)
+                                                                            : (ctx.sm_count() * 4));
 
     // Bytes transferred per thread step: 16B for 1R, 48B (32B read + 16B write) for 2R1W
     constexpr double kBytesPerStep = (IoMix == RooflineIoMix::kMixed_2R1W) ? 48.0 : 16.0;
@@ -207,17 +294,23 @@ RooflinePoint run_single_roofline_point(
     } else if constexpr (Pipe == RooflinePipe::kHopperWgmmaBf16) {
         // 2 * 64 * 128 * 16 = 262,144 FLOPs per WarpGroup (128 threads) = 2048 FLOPs/thread
         ops_per_step_per_k = (2.0 * 64.0 * 128.0 * 16.0) / 128.0;
+    } else if constexpr (Pipe == RooflinePipe::kBlackwellTcgen05Bf16) {
+        // 2 * 128 * 128 * 16 = 524,288 FLOPs per CTA (128 threads) = 4096 FLOPs/thread
+        ops_per_step_per_k = (2.0 * 128.0 * 128.0 * 16.0) / static_cast<double>(kThreads);
+    } else if constexpr (Pipe == RooflinePipe::kBlackwellTcgen05Fp4) {
+        // 2 * 128 * 128 * 64 = 2,097,152 FLOPs per CTA (128 threads) = 16384 FLOPs/thread
+        ops_per_step_per_k = (2.0 * 128.0 * 128.0 * 64.0) / static_cast<double>(kThreads);
     }
 
     const double ai = (static_cast<double>(KSteps) * ops_per_step_per_k) / kBytesPerStep;
 
     size_t hbm_vec4_count = d_src0.size();
-    if (KSteps >= 128 || (Pipe == RooflinePipe::kHopperWgmmaBf16 && KSteps >= 16)) {
+    if (KSteps >= 128 || ((Pipe == RooflinePipe::kHopperWgmmaBf16 || kIsTcgen05) && KSteps >= 16)) {
         hbm_vec4_count = std::max<size_t>(d_src0.size() / 8, 1024 * 1024);
-    } else if (KSteps >= 32 || (Pipe == RooflinePipe::kHopperWgmmaBf16 && KSteps >= 4)) {
+    } else if (KSteps >= 32 || ((Pipe == RooflinePipe::kHopperWgmmaBf16 || kIsTcgen05) && KSteps >= 4)) {
         hbm_vec4_count = std::max<size_t>(d_src0.size() / 4, 1024 * 1024);
     }
-    if constexpr (Pipe == RooflinePipe::kHopperWgmmaBf16) {
+    if constexpr (Pipe == RooflinePipe::kHopperWgmmaBf16 || kIsTcgen05) {
         hbm_vec4_count = (hbm_vec4_count / kThreads) * kThreads;
     }
 
@@ -462,6 +555,18 @@ JsonValue run_roofline_sweep_benchmarks(
             ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, WgmmaSeq{});
         lut["hbm_hopper_wgmma_bf16"] = extract_compact_lut_curve(*hbm_tier.find("hopper_wgmma_bf16"));
     }
+    if (ctx.supports_tcgen05()) {
+        hbm_tier["blackwell_tcgen05_bf16"] = run_adaptive_roofline_curve<
+            RooflineMemTier::kHbmStream, RooflineIoMix::kReadOnly_1R, RooflinePipe::kBlackwellTcgen05Bf16>(
+            ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, WgmmaSeq{});
+        hbm_tier["blackwell_tcgen05_nvfp4"] = run_adaptive_roofline_curve<
+            RooflineMemTier::kHbmStream, RooflineIoMix::kReadOnly_1R, RooflinePipe::kBlackwellTcgen05Fp4>(
+            ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, WgmmaSeq{});
+        lut["hbm_blackwell_tcgen05_bf16"] =
+            extract_compact_lut_curve(*hbm_tier.find("blackwell_tcgen05_bf16"));
+        lut["hbm_blackwell_tcgen05_nvfp4"] =
+            extract_compact_lut_curve(*hbm_tier.find("blackwell_tcgen05_nvfp4"));
+    }
 
     lut["hbm_fp32_fma"] = extract_compact_lut_curve(*hbm_tier.find("fp32_fma"));
     lut["hbm_2r1w_fp32_fma"] = extract_compact_lut_curve(*hbm_tier.find("fp32_fma_2r1w"));
@@ -481,6 +586,18 @@ JsonValue run_roofline_sweep_benchmarks(
         RooflineMemTier::kL2Resident, RooflineIoMix::kReadOnly_1R, RooflinePipe::kTensorCoreBf16>(
         ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, DenseSeq{});
     lut["l2_bf16_tc"] = extract_compact_lut_curve(*l2_tier.find("tensor_core_bf16"));
+    if (ctx.supports_tcgen05()) {
+        l2_tier["blackwell_tcgen05_bf16"] = run_adaptive_roofline_curve<
+            RooflineMemTier::kL2Resident, RooflineIoMix::kReadOnly_1R, RooflinePipe::kBlackwellTcgen05Bf16>(
+            ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, WgmmaSeq{});
+        l2_tier["blackwell_tcgen05_nvfp4"] = run_adaptive_roofline_curve<
+            RooflineMemTier::kL2Resident, RooflineIoMix::kReadOnly_1R, RooflinePipe::kBlackwellTcgen05Fp4>(
+            ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, WgmmaSeq{});
+        lut["l2_blackwell_tcgen05_bf16"] =
+            extract_compact_lut_curve(*l2_tier.find("blackwell_tcgen05_bf16"));
+        lut["l2_blackwell_tcgen05_nvfp4"] =
+            extract_compact_lut_curve(*l2_tier.find("blackwell_tcgen05_nvfp4"));
+    }
     out["l2_resident_tier"] = std::move(l2_tier);
 
     if (cfg.verbose) std::printf("  [Roofline] Sweeping Shared Memory tier ...\n");
@@ -495,6 +612,18 @@ JsonValue run_roofline_sweep_benchmarks(
         RooflineMemTier::kSharedMem, RooflineIoMix::kReadOnly_1R, RooflinePipe::kTensorCoreBf16>(
         ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, DenseSeq{});
     lut["smem_bf16_tc"] = extract_compact_lut_curve(*smem_tier.find("tensor_core_bf16"));
+    if (ctx.supports_tcgen05()) {
+        smem_tier["blackwell_tcgen05_bf16"] = run_adaptive_roofline_curve<
+            RooflineMemTier::kSharedMem, RooflineIoMix::kReadOnly_1R, RooflinePipe::kBlackwellTcgen05Bf16>(
+            ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, WgmmaSeq{});
+        smem_tier["blackwell_tcgen05_nvfp4"] = run_adaptive_roofline_curve<
+            RooflineMemTier::kSharedMem, RooflineIoMix::kReadOnly_1R, RooflinePipe::kBlackwellTcgen05Fp4>(
+            ctx, cfg, l2_flusher, d_src0, d_src1, d_dst, l2_mask, d_sink, WgmmaSeq{});
+        lut["smem_blackwell_tcgen05_bf16"] =
+            extract_compact_lut_curve(*smem_tier.find("blackwell_tcgen05_bf16"));
+        lut["smem_blackwell_tcgen05_nvfp4"] =
+            extract_compact_lut_curve(*smem_tier.find("blackwell_tcgen05_nvfp4"));
+    }
     out["shared_mem_tier"] = std::move(smem_tier);
 
     out["empirical_roofline_lut"] = std::move(lut);
