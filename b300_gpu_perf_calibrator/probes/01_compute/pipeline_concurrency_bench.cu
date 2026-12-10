@@ -420,6 +420,7 @@ void probe_tcgen05_tmem_overlap_kernel(
 
     uint32_t d_drain = 0u;
     if (hal::wave_id_in_cta() == 0u) {
+        hal::tcgen05_fence_after_thread_sync();
         d_drain = hal::tcgen05_ld_32x32b_x1(tmem_base);
         hal::tcgen05_wait_ld();
     }

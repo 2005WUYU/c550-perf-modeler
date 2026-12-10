@@ -265,6 +265,7 @@ __global__ void probe_l2_multism_die_asymmetry_kernel(
         if ((hal::read_clock64() - wait_start) >= kTurnTimeoutCycles) {
             break;
         }
+        hal::nanosleep_u32(250u);
     }
 
     // Warm the home L2 line into L2 and stabilize instruction cache
@@ -642,8 +643,9 @@ JsonValue run_hierarchy_topology_benchmarks(
         std::vector<double> sm_adj;
         sm_adj.reserve(n_sms);
         for (uint32_t raw : h_sm_lats) {
+            if (raw == 0u) continue;
             const double v = (raw > ovh) ? static_cast<double>(raw - ovh) : static_cast<double>(raw);
-            if (v < 600.0) sm_adj.push_back(v);
+            if (v > 0.0 && v < 600.0) sm_adj.push_back(v);
         }
         std::sort(sm_adj.begin(), sm_adj.end());
         if (sm_adj.size() >= 4) {
@@ -654,6 +656,8 @@ JsonValue run_hierarchy_topology_benchmarks(
             l2_numa["multism_l2_p50_cycles"] = sm_p50;
             l2_numa["multism_l2_p90_cycles"] = sm_p90;
             l2_numa["multism_cross_die_spread_cycles"] = sm_p90 - sm_p10;
+        } else {
+            l2_numa["multism_cross_die_spread_cycles"] = 0.0;
         }
         out["l2_partition_asymmetry"] = l2_numa;
     }

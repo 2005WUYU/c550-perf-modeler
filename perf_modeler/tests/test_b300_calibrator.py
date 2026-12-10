@@ -147,6 +147,7 @@ class TestB300Calibrator(unittest.TestCase):
         self.assertNotIn("mov.b16 %0, {b0, b1}", ptx_hal)
         self.assertIn("tcgen05_tmem_warp_addr", ptx_hal)
         self.assertIn("tcgen05_cp_32x128b_warpx4_2sm", ptx_hal)
+        self.assertIn("nanosleep_u32", ptx_hal)
 
         with open(os.path.join(REPO_ROOT, "probes", "01_compute", "tensor_core_bench.cu"), "r", encoding="utf-8") as f:
             tc_bench = f.read()
@@ -158,11 +159,14 @@ class TestB300Calibrator(unittest.TestCase):
             hier_bench = f.read()
         self.assertIn("uint32_t* turn_token", hier_bench)
         self.assertIn("kTurnTimeoutCycles", hier_bench)
+        self.assertIn("nanosleep_u32", hier_bench)
+        self.assertIn("if (raw == 0u) continue;", hier_bench)
         self.assertIn("atom_acq_rel_gpu_add_u32(turn_token, 1u)", hier_bench)
 
         with open(os.path.join(REPO_ROOT, "include", "core", "background_stress.cuh"), "r", encoding="utf-8") as f:
             bg_stress = f.read()
         self.assertNotIn("if (tid == 0) d64[0] += hal::bitcast_u32_to_f32(hal::tcgen05_ld_32x32b_x1", bg_stress)
+        self.assertIn("tcgen05_fence_after_thread_sync()", bg_stress)
 
         with open(os.path.join(REPO_ROOT, "probes", "03_movement", "intra_sm_movement_bench.cu"), "r", encoding="utf-8") as f:
             intra_mv = f.read()
@@ -172,10 +176,16 @@ class TestB300Calibrator(unittest.TestCase):
         with open(os.path.join(REPO_ROOT, "probes", "01_compute", "pipeline_concurrency_bench.cu"), "r", encoding="utf-8") as f:
             conc = f.read()
         self.assertIn("tcgen05_tmem_warp_addr", conc)
+        self.assertIn("tcgen05_fence_after_thread_sync()", conc)
 
         with open(os.path.join(REPO_ROOT, "probes", "01_compute", "roofline_sweep_bench.cu"), "r", encoding="utf-8") as f:
             roof = f.read()
         self.assertIn("smem_buf[tid & 255u].x = v.x;\n            hal::cta_barrier();", roof)
+        self.assertIn("tcgen05_fence_before_thread_sync()", roof)
+
+        with open(os.path.join(REPO_ROOT, "probes", "03_movement", "dma_and_overlap_bench.cu"), "r", encoding="utf-8") as f:
+            dma_ov = f.read()
+        self.assertGreaterEqual(dma_ov.count("tcgen05_fence_after_thread_sync()"), 4)
 
     def test_verify_isa_sm100a_and_sm103a_rules(self) -> None:
         # Both sm_100a (with tcgen05 kind::i8) and sm_103a (excluding tcgen05 kind::i8) must pass

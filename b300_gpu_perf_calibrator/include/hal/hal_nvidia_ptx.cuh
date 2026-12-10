@@ -184,6 +184,14 @@ __device__ __forceinline__ void cluster_barrier() {
 #endif
 }
 
+__device__ __forceinline__ void nanosleep_u32(uint32_t ns) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 700)
+    asm volatile("nanosleep.u32 %0;" :: "r"(ns));
+#else
+    (void)ns;
+#endif
+}
+
 __device__ __forceinline__ void fence_acq_rel_cta() {
 #if defined(__CUDA_ARCH__)
     asm volatile("fence.acq_rel.cta;" ::: "memory");

@@ -246,8 +246,10 @@ __global__ void probe_roofline_sweep_kernel(
 
     uint32_t tc5_drain = 0u;
     if constexpr (kIsTcgen05) {
+        if (tid == 0u) hal::tcgen05_fence_before_thread_sync();
         hal::cta_barrier();
         if (hal::wave_id_in_cta() == 0u) {
+            hal::tcgen05_fence_after_thread_sync();
             tc5_drain = hal::tcgen05_ld_32x32b_x1(tc5_tmem_base);
             hal::tcgen05_wait_ld();
         }

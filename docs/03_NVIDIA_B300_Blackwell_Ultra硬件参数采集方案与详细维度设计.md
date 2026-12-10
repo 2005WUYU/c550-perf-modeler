@@ -84,12 +84,12 @@
 2. **`sm_103a` 硬件移除 `tcgen05.mma.kind::i8` 导致的编译与审计报错**：
    - B300 (`sm_103a`) 在硬件与工具链层面移除了 `tcgen05.mma.kind::i8`（B200 `sm_100a` 保留）。工程上在 HAL 中采用 `#if HAL_NV_HAS_SM100_ALL && !HAL_NV_HAS_SM103_ALL` 编译隔离，运行时通过 `ctx.supports_tcgen05_i8()` 跳过该分支，并在 `scripts/verify_isa.py` 中仅对 `target_sm == 103` 且符号含 `kInt8` 的 `tcgen05` 实例豁免空桩检查，确保 `sm_100a` 与 `sm_103a` 均能完成 100% SASS 审计。
 3. **双 Die NV-HBI 跨 Die L2 探测的多 SM 端口排队干扰**：
-   - 若 160 个 SM 同时向固定地址 `buf[0]` 发起 `.cg` 加载，L2 切片端口的并发排队会抬高所有 SM 的 `min_lat`，掩盖近 Die 与跨 NV-HBI 远 Die 的真实物理延迟差。`probe_l2_multism_die_asymmetry_kernel` 引入初始化为 `0` 的全局 `turn_token`，每个 Block 按 `blockIdx.x` 顺序通过 `ld_acquire_gpu_u32` 等待轮次（附带 `200,000,000` 周期超时保护以防抢占或非全驻留调度死锁），独自完成预热与 64 次计时探测后，再通过 `fence_acq_rel_gpu` + `atom_acq_rel_gpu_add_u32` 释放令牌给下一 Block。
+   - 若 160 个 SM 同时向固定地址 `buf[0]` 发起 `.cg` 加载，L2 切片端口的并发排队会抬高所有 SM 的 `min_lat`，掩盖近 Die 与跨 NV-HBI 远 Die 的真实物理延迟差。`probe_l2_multism_die_asymmetry_kernel` 引入初始化为 `0` 的全局 `turn_token`，每个 Block 按 `blockIdx.x` 顺序通过 `ld_acquire_gpu_u32` 等待轮次（循环内插入 `nanosleep_u32(250)` 退避以消除等待 SM 对 L2/NV-HBI 总线的无效轮询拥塞，并附带 `200,000,000` 周期超时保护以防抢占或非全驻留调度死锁），独自完成预热与 64 次计时探测后，再通过 `fence_acq_rel_gpu` + `atom_acq_rel_gpu_add_u32` 释放令牌给下一 Block；宿主机汇总时剔除 `raw == 0` 的异常样本。
 4. **2SM `cta_group::2` TMEM 组一致性、集群地址映射与栅栏协议**：
    - `probe_tcgen05_mma_2sm_kernel` 通过 `tcgen05.alloc.cta_group::2` 分配双 CTA 协同 TMEM，因此所有配套搬运与提交必须同属 `cta_group::2` 语义：
      - NVFP4 缩放因子复制使用 `tcgen05.cp.cta_group::2.32x128b.warpx4` 与 `tcgen05.commit.cta_group::2.mbarrier::arrive::one.shared::cluster.b64`，且仅由 `cta_rank == 0 && tid == 0` 发起。
      - `tcgen05.commit` 的 `.shared::cluster.b64` 操作数必须先经 `mapa.shared::cluster.u32` 将 CTA 0 本地 `s_mbar` 映射为集群共享地址 `s_mbar_cluster_u32`，而本地 `mbarrier.try_wait.parity.shared::cta.b64` 继续使用 `s_mbar_u32`。
-     - MMA 计算完成后，CTA 0 发起线程执行 `tcgen05.fence::before_thread_sync`，经 `barrier.cluster` 同步双 CTA 后，CTA 0 与 CTA 1 在调用 `tcgen05.ld` 读取 TMEM 前**必须**先执行 `tcgen05.fence::after_thread_sync`，保证双 CTA 观测到完整的 TMEM 写入结果。
+     - MMA 计算完成后，CTA 0 发起线程执行 `tcgen05.fence::before_thread_sync`，经 `barrier.cluster` 同步双 CTA 后，CTA 0 与 CTA 1 在调用 `tcgen05.ld` 读取 TMEM 前**必须**先执行 `tcgen05.fence::after_thread_sync`，保证双 CTA 观测到完整的 TMEM 写入结果。全套其余 `tcgen05` 探针（含 `probe_tcgen05_tmem_overlap_kernel`、`probe_roofline_sweep_kernel`、`probe_sustained_tc_compute_kernel`、`probe_streaming_tc_gemm_kernel` 与后台压力核）均统一遵守该双端栅栏协议。
 5. **16-SM Cluster DSMEM 与 `st.async.weak.shared::cluster` 调度限制**：
    - Blackwell 将可编程 Cluster 尺寸扩展至 16（需开启 `cudaFuncAttributeNonPortableClusterSizeAllowed`）。DSMEM Ring 与 TMA Multicast 探针均按 `1/2/4/8/16` 动态配置 Cluster 属性；`st.async` 探针中每个发射线程先通过 `mapa.shared::cluster` 解析对端缓冲区与远程 mbarrier 地址，配合本地 `mbarrier.arrive.expect_tx` 完成异步字节计数同步。
 6. **Cluster Launch Control (`clusterlaunchcontrol.try_cancel`) 异步字节语义**：
@@ -97,7 +97,7 @@
 7. **MUFU 2× `ex2` 并发与反 DCE 构造**：
    - B300 的 `MUFU.EX2` 在 `f32` 与向量 `f16x2` / `bf16x2` 模式下具备更高吞吐，探针内部采用 4 路独立依赖槽与 `CALIB_REP_16` 展开以掩盖约 15 周期流水线延迟，避免指令发射前端成为瓶颈导致测出错误偏低值。
 8. **200 ms 稳态预热与 1200W–1400W TDP 热降频监控**：
-   - B300 在 1200W–1400W TDP 下存在显著的升压（Burst）与持续稳态（Sustained）频率切换。`ProbeTelemetryRunner` 在首项测试前通过 `measure_silicon_sm_clock_mhz(..., full_warmup=true)` 执行约 200 ms 的全芯片密集 FMA 预热（2048+8192 loops），激活稳态供电与频率状态；并在每个子探针前后采集硅片 `clock64/globaltimer` 实测主频与 NVML 温度/功耗快照，在 `calibration_environment` 中记录 `max_observed_silicon_sm_clock_mhz`（Burst）、`median_sustained_silicon_sm_clock_mhz`（Sustained）与 `thermal_throttling_detected` 标志（掉频超过 5% 自动告警）。
+   - B300 在 1200W–1400W TDP 下存在显著的升压（Burst）与持续稳态（Sustained）频率切换。`ProbeTelemetryRunner` 在首项测试前通过 `measure_silicon_sm_clock_mhz(..., full_warmup=true, steady_state_200ms=!cfg_.quick_mode)` 在全量模式下执行至少 200 ms 的全芯片密集 FMA 预热（随后执行 8192 loops 采样式频标定；`--quick` 模式下执行轻量 2048+8192 loops 预热），激活稳态供电与频率状态；并在每个子探针前后采集硅片 `clock64/globaltimer` 实测主频与 NVML 温度/功耗快照，在 `calibration_environment` 中记录 `max_observed_silicon_sm_clock_mhz`（Burst）、`median_sustained_silicon_sm_clock_mhz`（Sustained）与 `thermal_throttling_detected` 标志（掉频超过 5% 自动告警）。
 
 ---
 

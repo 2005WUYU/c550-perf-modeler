@@ -74,6 +74,7 @@ __device__ __forceinline__ uint32_t read_hw_laneid() {
 
 __device__ __forceinline__ uint32_t cluster_ctaid_x() { return 0u; }
 __device__ __forceinline__ uint32_t cluster_nctaid_x() { return 1u; }
+__device__ __forceinline__ void nanosleep_u32(uint32_t ns) { (void)ns; }
 
 #if !defined(__MACA_ARCH__) && !defined(__CUDA_ARCH__)
 inline uintptr_t& maca_host_stub_smem_anchor() {

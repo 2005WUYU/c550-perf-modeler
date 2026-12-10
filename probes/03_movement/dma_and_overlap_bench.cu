@@ -117,6 +117,7 @@ __global__ void probe_sustained_tc_compute_kernel(int iters, uint32_t* sink) {
     hal::cta_barrier();
     uint32_t d_out = 0u;
     if (hal::wave_id_in_cta() == 0u) {
+        hal::tcgen05_fence_after_thread_sync();
         d_out = hal::tcgen05_ld_32x32b_x1(tmem_base);
         hal::tcgen05_wait_ld();
     }
@@ -235,7 +236,10 @@ __global__ void probe_streaming_tc_gemm_kernel(
         }
     }
 #if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
+    if (tid == 0u) hal::tcgen05_fence_before_thread_sync();
+    hal::cta_barrier();
     if (hal::wave_id_in_cta() == 0u) {
+        hal::tcgen05_fence_after_thread_sync();
         d[0] += hal::bitcast_u32_to_f32(hal::tcgen05_ld_32x32b_x1(tmem_base));
         hal::tcgen05_wait_ld();
     }

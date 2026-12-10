@@ -241,7 +241,8 @@ __global__ void probe_active_sm_frequency_kernel(
 }
 }  // namespace detail
 
-inline double measure_silicon_sm_clock_mhz(const DeviceContext& ctx, bool full_warmup = false) {
+inline double measure_silicon_sm_clock_mhz(
+    const DeviceContext& ctx, bool full_warmup = false, bool steady_state_200ms = false) {
     DeviceBuffer<double> d_mhz(1);
     DeviceBuffer<uint32_t> d_sink(1);
     d_mhz.zero();
@@ -249,9 +250,21 @@ inline double measure_silicon_sm_clock_mhz(const DeviceContext& ctx, bool full_w
 
     const int blocks = std::max(1, ctx.sm_count() * 2);
     if (full_warmup) {
-        detail::probe_active_sm_frequency_kernel<0><<<blocks, 256>>>(
-            2048, d_mhz.data(), d_sink.data());
-        CUDA_CHECK(cudaDeviceSynchronize());
+        if (steady_state_200ms) {
+            const auto t0 = std::chrono::steady_clock::now();
+            while (true) {
+                detail::probe_active_sm_frequency_kernel<0><<<blocks, 256>>>(
+                    4096, d_mhz.data(), d_sink.data());
+                CUDA_CHECK(cudaDeviceSynchronize());
+                const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0).count();
+                if (elapsed_ms >= 200) break;
+            }
+        } else {
+            detail::probe_active_sm_frequency_kernel<0><<<blocks, 256>>>(
+                2048, d_mhz.data(), d_sink.data());
+            CUDA_CHECK(cudaDeviceSynchronize());
+        }
     }
 
     const int sample_loops = full_warmup ? 8192 : 4096;
@@ -297,7 +310,7 @@ class ProbeTelemetryRunner {
 public:
     ProbeTelemetryRunner(const DeviceContext& ctx, const BenchmarkConfig& cfg, const NvmlMonitor& nvml)
         : ctx_(ctx), cfg_(cfg), nvml_(nvml) {
-        initial_burst_mhz_ = measure_silicon_sm_clock_mhz(ctx_, true);
+        initial_burst_mhz_ = measure_silicon_sm_clock_mhz(ctx_, true, !cfg_.quick_mode);
         initial_nvml_ = nvml_.query(cfg_.device_id);
         max_observed_sm_mhz_ = initial_burst_mhz_;
         min_observed_sm_mhz_ = initial_burst_mhz_;
