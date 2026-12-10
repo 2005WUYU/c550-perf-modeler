@@ -245,10 +245,11 @@ __global__ void probe_clock_overhead_kernel(uint32_t* out_ovh, uint64_t* sink) {
 
 // Multi-SM L2 Cross-Die (NV-HBI) vs Intra-Die Latency Probe:
 // Every SM probes the exact same L2 home cache line (`buf[0]`) via `.cg` (bypassing L1)
-// with a true data dependency chain so home-die SMs and NV-HBI remote-die SMs expose their
-// true cross-die L2 hit latency spread without averaging out across slices.
+// with a true data dependency chain, serialized across SMs via `turn_token` (with a generous
+// cycle timeout guard) so concurrent L2 slice port queueing does not mask true near-die vs
+// remote-die NV-HBI latency.
 __global__ void probe_l2_multism_die_asymmetry_kernel(
-    const uint64_t* __restrict__ buf, int num_probes,
+    const uint64_t* __restrict__ buf, int num_probes, uint32_t* turn_token,
     uint32_t* out_sm_min_cycles, uint32_t* out_smids, uint64_t* sink) {
     if (threadIdx.x != 0u) return;
     __shared__ uint64_t s_dep;
@@ -256,6 +257,15 @@ __global__ void probe_l2_multism_die_asymmetry_kernel(
     uint64_t val = 0ull;
     uint64_t acc = 0ull;
     uint64_t min_lat = ~0ull;
+
+    // Turn-based serialization so only one SM probes the fixed L2 slice line at a time
+    constexpr uint64_t kTurnTimeoutCycles = 200000000ull;
+    const uint64_t wait_start = hal::read_clock64();
+    while (hal::ld_acquire_gpu_u32(turn_token) < static_cast<uint32_t>(blockIdx.x)) {
+        if ((hal::read_clock64() - wait_start) >= kTurnTimeoutCycles) {
+            break;
+        }
+    }
 
     // Warm the home L2 line into L2 and stabilize instruction cache
     for (int w = 0; w < 8; ++w) {
@@ -276,6 +286,9 @@ __global__ void probe_l2_multism_die_asymmetry_kernel(
             acc ^= val;
         })
     }
+    hal::fence_acq_rel_gpu();
+    hal::atom_acq_rel_gpu_add_u32(turn_token, 1u);
+
     out_sm_min_cycles[blockIdx.x] = static_cast<uint32_t>(min_lat == ~0ull ? 0ull : min_lat);
     out_smids[blockIdx.x] = hal::read_smid();
     hal::prevent_dce_u64(acc ^ s_dep ^ min_lat, sink);
@@ -617,10 +630,12 @@ JsonValue run_hierarchy_topology_benchmarks(
 
         // Multi-SM cross-die L2 latency asymmetry probe (for dual-die Blackwell NV-HBI)
         const int n_sms = std::max(1, ctx.sm_count());
+        DeviceBuffer<uint32_t> d_turn_token(1);
+        d_turn_token.zero();
         DeviceBuffer<uint32_t> d_sm_lats(n_sms);
         DeviceBuffer<uint32_t> d_smids(n_sms);
         probe_l2_multism_die_asymmetry_kernel<<<n_sms, 32>>>(
-            d_ring.data(), 64, d_sm_lats.data(), d_smids.data(), d_sink64.data());
+            d_ring.data(), 64, d_turn_token.data(), d_sm_lats.data(), d_smids.data(), d_sink64.data());
         CUDA_CHECK(cudaDeviceSynchronize());
         std::vector<uint32_t> h_sm_lats(n_sms);
         CUDA_CHECK(cudaMemcpy(h_sm_lats.data(), d_sm_lats.data(), n_sms * sizeof(uint32_t), cudaMemcpyDeviceToHost));

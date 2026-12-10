@@ -324,6 +324,7 @@ __device__ __forceinline__ void tcgen05_fence_after_thread_sync() {}
 __device__ __forceinline__ void tcgen05_wait_ld() {}
 __device__ __forceinline__ void tcgen05_wait_st() {}
 __device__ __forceinline__ void tcgen05_cp_32x128b_warpx4_1sm(uint32_t, uint64_t) {}
+__device__ __forceinline__ void tcgen05_cp_32x128b_warpx4_2sm(uint32_t, uint64_t) {}
 __device__ __forceinline__ uint32_t tcgen05_ld_32x32b_x1(uint32_t a) { return a ^ 1u; }
 __device__ __forceinline__ void tcgen05_ld_32x32b_x4(uint32_t out[4], uint32_t a) {
     out[0] ^= a; out[1] ^= 1u; out[2] ^= 2u; out[3] ^= 3u;

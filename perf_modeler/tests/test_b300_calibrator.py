@@ -146,6 +146,19 @@ class TestB300Calibrator(unittest.TestCase):
         self.assertNotIn("mov.b8", ptx_hal, "PTX mov does not support .b8")
         self.assertNotIn("mov.b16 %0, {b0, b1}", ptx_hal)
         self.assertIn("tcgen05_tmem_warp_addr", ptx_hal)
+        self.assertIn("tcgen05_cp_32x128b_warpx4_2sm", ptx_hal)
+
+        with open(os.path.join(REPO_ROOT, "probes", "01_compute", "tensor_core_bench.cu"), "r", encoding="utf-8") as f:
+            tc_bench = f.read()
+        self.assertIn("tcgen05_cp_32x128b_warpx4_2sm", tc_bench)
+        self.assertIn("tcgen05_commit_mbar_2sm(s_mbar_cluster_u32)", tc_bench)
+        self.assertNotIn("hal::tcgen05_commit_mbar_1sm(s_mbar_u32);\n            hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);\n            mbar_phase ^= 1u;\n            hal::tcgen05_fence_before_thread_sync();\n        }\n        hal::cluster_barrier();", tc_bench)
+
+        with open(os.path.join(REPO_ROOT, "probes", "02_memory", "hierarchy_topology_bench.cu"), "r", encoding="utf-8") as f:
+            hier_bench = f.read()
+        self.assertIn("uint32_t* turn_token", hier_bench)
+        self.assertIn("kTurnTimeoutCycles", hier_bench)
+        self.assertIn("atom_acq_rel_gpu_add_u32(turn_token, 1u)", hier_bench)
 
         with open(os.path.join(REPO_ROOT, "include", "core", "background_stress.cuh"), "r", encoding="utf-8") as f:
             bg_stress = f.read()

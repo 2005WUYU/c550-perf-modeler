@@ -1227,6 +1227,15 @@ __device__ __forceinline__ void tcgen05_cp_32x128b_warpx4_1sm(uint32_t tmem_addr
 #endif
 }
 
+__device__ __forceinline__ void tcgen05_cp_32x128b_warpx4_2sm(uint32_t tmem_addr, uint64_t smem_desc) {
+#if HAL_NV_HAS_SM100_ALL
+    asm volatile("tcgen05.cp.cta_group::2.32x128b.warpx4 [%0], %1;"
+                 :: "r"(tmem_addr), "l"(smem_desc) : "memory");
+#else
+    (void)tmem_addr; (void)smem_desc;
+#endif
+}
+
 __device__ __forceinline__ uint32_t tcgen05_ld_32x32b_x1(uint32_t tmem_addr) {
 #if HAL_NV_HAS_SM100_ALL
     uint32_t r0;

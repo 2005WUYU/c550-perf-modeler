@@ -616,6 +616,7 @@ void probe_tcgen05_mma_1sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
 
     uint32_t mix = 0u;
     if (hal::wave_id_in_cta() == 0u) {
+        hal::tcgen05_fence_after_thread_sync();
         uint32_t out4[4] = {0u, 0u, 0u, 0u};
         hal::tcgen05_ld_32x32b_x4(out4, tmem_base);
         hal::tcgen05_wait_ld();
@@ -662,16 +663,17 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     const uint32_t tmem_sfa = tmem_base + 256u;
     const uint32_t tmem_sfb = tmem_base + 320u;
     const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
+    const uint32_t s_mbar_cluster_u32 = hal::mapa_shared_cluster(s_mbar_u32, 0u);
 
     uint32_t mbar_phase = 0u;
 
     if constexpr (tcgen05_is_nvfp4<Kind>()) {
-        if (tid == 0u) {
+        if (cta_rank == 0u && tid == 0u) {
             const uint64_t sfa_desc = hal::make_tcgen05_smem_desc(smem_sf, 16, 128, hal::Tcgen05SmemSwizzle::kNone);
             hal::tcgen05_fence_after_thread_sync();
-            hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfa, sfa_desc);
-            hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfb, sfa_desc);
-            hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+            hal::tcgen05_cp_32x128b_warpx4_2sm(tmem_sfa, sfa_desc);
+            hal::tcgen05_cp_32x128b_warpx4_2sm(tmem_sfb, sfa_desc);
+            hal::tcgen05_commit_mbar_2sm(s_mbar_cluster_u32);
             hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
             mbar_phase ^= 1u;
             hal::tcgen05_fence_before_thread_sync();
@@ -693,7 +695,7 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
             if constexpr (SingleGroupLatency) {
                 CALIB_REP_16({
                     issue_tcgen05_mma_2sm_op<Kind>(tmem_base, da, db, idesc, tmem_sfa, tmem_sfb, 1);
-                    hal::tcgen05_commit_mbar_2sm(s_mbar_u32);
+                    hal::tcgen05_commit_mbar_2sm(s_mbar_cluster_u32);
                     hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
                     mbar_phase ^= 1u;
                 })
@@ -704,7 +706,7 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
             }
         }
         if constexpr (!SingleGroupLatency) {
-            hal::tcgen05_commit_mbar_2sm(s_mbar_u32);
+            hal::tcgen05_commit_mbar_2sm(s_mbar_cluster_u32);
             hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
         }
         hal::tcgen05_fence_before_thread_sync();
@@ -714,6 +716,7 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
 
     uint32_t mix = 0u;
     if (hal::wave_id_in_cta() == 0u) {
+        hal::tcgen05_fence_after_thread_sync();
         uint32_t out4[4] = {0u, 0u, 0u, 0u};
         hal::tcgen05_ld_32x32b_x4(out4, tmem_base);
         hal::tcgen05_wait_ld();
