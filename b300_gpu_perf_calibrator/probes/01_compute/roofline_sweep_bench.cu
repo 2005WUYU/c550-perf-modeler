@@ -75,11 +75,16 @@ __global__ void probe_roofline_sweep_kernel(
         tc5_tmem_sfa = tc5_tmem_base + 128u;
         tc5_tmem_sfb = tc5_tmem_base + 192u;
         if constexpr (Pipe == RooflinePipe::kBlackwellTcgen05Fp4) {
-            if (hal::wave_id_in_cta() == 0u) {
+            if (tid == 0u) {
                 const uint64_t sf_desc = hal::make_tcgen05_smem_desc(
                     smem_sf, 16, 128, hal::Tcgen05SmemSwizzle::kNone);
+                hal::tcgen05_fence_after_thread_sync();
                 hal::tcgen05_cp_32x128b_warpx4_1sm(tc5_tmem_sfa, sf_desc);
                 hal::tcgen05_cp_32x128b_warpx4_1sm(tc5_tmem_sfb, sf_desc);
+                hal::tcgen05_commit_mbar_1sm(tc5_mbar_u32);
+                hal::mbarrier_wait_parity(tc5_mbar_u32, tc5_phase);
+                tc5_phase ^= 1u;
+                hal::tcgen05_fence_before_thread_sync();
             }
             hal::cta_barrier();
         }
@@ -162,27 +167,33 @@ __global__ void probe_roofline_sweep_kernel(
             hal::wgmma_wait<0>();
         } else if constexpr (Pipe == RooflinePipe::kBlackwellTcgen05Bf16) {
             smem_buf[tid & 255u].x = v.x;
+            hal::cta_barrier();
             if (tid == 0u) {
+                hal::tcgen05_fence_after_thread_sync();
                 #pragma unroll
                 for (int k = 0; k < KSteps; ++k) {
                     hal::tcgen05_mma_f16_1sm(tc5_tmem_base, tc5_da, tc5_db, tc5_idesc, 1);
                 }
                 hal::tcgen05_commit_mbar_1sm(tc5_mbar_u32);
-                hal::mbarrier_wait_parity(tc5_mbar_u32, tc5_phase);
-                tc5_phase ^= 1u;
             }
+            hal::mbarrier_wait_parity(tc5_mbar_u32, tc5_phase);
+            tc5_phase ^= 1u;
+            hal::cta_barrier();
         } else if constexpr (Pipe == RooflinePipe::kBlackwellTcgen05Fp4) {
             smem_buf[tid & 255u].x = v.x;
+            hal::cta_barrier();
             if (tid == 0u) {
+                hal::tcgen05_fence_after_thread_sync();
                 #pragma unroll
                 for (int k = 0; k < KSteps; ++k) {
                     hal::tcgen05_mma_mxf4nvf4_1sm(
                         tc5_tmem_base, tc5_da, tc5_db, tc5_idesc, tc5_tmem_sfa, tc5_tmem_sfb, 1);
                 }
                 hal::tcgen05_commit_mbar_1sm(tc5_mbar_u32);
-                hal::mbarrier_wait_parity(tc5_mbar_u32, tc5_phase);
-                tc5_phase ^= 1u;
             }
+            hal::mbarrier_wait_parity(tc5_mbar_u32, tc5_phase);
+            tc5_phase ^= 1u;
+            hal::cta_barrier();
         }
     };
 

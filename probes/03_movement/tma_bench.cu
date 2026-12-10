@@ -814,6 +814,21 @@ JsonValue run_tma_benchmarks(
         const double unique_gmem_bytes = static_cast<double>(mcast_tiles) * kMcastTile;
         const double aggregate_smem_delivered_bytes = unique_gmem_bytes * c_sz;
 
+        if (c_sz > 8u) {
+            cudaError_t probe_err = cudaLaunchKernelEx(
+                &lcfg, probe_tma_cluster_multicast_kernel,
+                d_buf.data(), mcast_tiles, kMcastTile, d_sink.data());
+            if (probe_err != cudaSuccess) {
+                if (cfg.verbose) {
+                    std::printf("  [TMA] Skipping Cluster=%u multicast (%s)\n",
+                                c_sz, cudaGetErrorString(probe_err));
+                }
+                cudaGetLastError();
+                continue;
+            }
+            CUDA_CHECK(cudaDeviceSynchronize());
+        }
+
         auto st = run_calibrated_metric(cfg, [&]() -> double {
             l2_flusher.flush();
             CUDA_CHECK(cudaDeviceSynchronize());

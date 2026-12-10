@@ -272,6 +272,7 @@ void probe_tmem_bw_kernel(int iters, uint64_t* out_cycles, uint32_t* sink) {
     hal::cta_barrier();
 
     const uint32_t tmem_base = s_tmem_addr;
+    const uint32_t tmem_warp_addr = hal::tcgen05_tmem_warp_addr(tmem_base, hal::wave_id_in_cta());
     const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
     const uint64_t sdesc = hal::make_tcgen05_smem_desc(smem_src, 16, 128, hal::Tcgen05SmemSwizzle::kNone);
     uint32_t r16[16];
@@ -280,27 +281,37 @@ void probe_tmem_bw_kernel(int iters, uint64_t* out_cycles, uint32_t* sink) {
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
 
-    #pragma unroll 1
-    for (int i = 0; i < iters; ++i) {
-        if constexpr (Mode == 0) {
+    if constexpr (Mode == 0) {
+        #pragma unroll 1
+        for (int i = 0; i < iters; ++i) {
             CALIB_REP_16({
-                hal::tcgen05_ld_32x32b_x16(r16, tmem_base);
+                hal::tcgen05_ld_32x32b_x16(r16, tmem_warp_addr);
             })
             hal::tcgen05_wait_ld();
-        } else if constexpr (Mode == 1) {
+        }
+    } else if constexpr (Mode == 1) {
+        #pragma unroll 1
+        for (int i = 0; i < iters; ++i) {
             CALIB_REP_16({
-                hal::tcgen05_st_32x32b_x4(tmem_base, r16[0], r16[1], r16[2], r16[3]);
-                hal::tcgen05_st_32x32b_x4(tmem_base + 4u, r16[4], r16[5], r16[6], r16[7]);
+                hal::tcgen05_st_32x32b_x4(tmem_warp_addr, r16[0], r16[1], r16[2], r16[3]);
+                hal::tcgen05_st_32x32b_x4(tmem_warp_addr + 4u, r16[4], r16[5], r16[6], r16[7]);
             })
             hal::tcgen05_wait_st();
-        } else {
-            if (hal::wave_id_in_cta() == 0u) {
+        }
+    } else {
+        uint32_t cp_phase = 0u;
+        if (tid == 0u) {
+            hal::tcgen05_fence_after_thread_sync();
+            #pragma unroll 1
+            for (int i = 0; i < iters; ++i) {
                 CALIB_REP_16({
                     hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_base, sdesc);
                 })
-                if (tid == 0u) hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+                hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+                hal::mbarrier_wait_parity(s_mbar_u32, cp_phase);
+                cp_phase ^= 1u;
             }
-            if (tid == 0u) hal::mbarrier_wait_parity(s_mbar_u32, static_cast<uint32_t>(i & 1));
+            hal::tcgen05_fence_before_thread_sync();
         }
     }
 
@@ -310,7 +321,7 @@ void probe_tmem_bw_kernel(int iters, uint64_t* out_cycles, uint32_t* sink) {
     uint32_t mix = 0u;
     for (int k = 0; k < 16; ++k) mix ^= r16[k];
     if (hal::wave_id_in_cta() == 0u) {
-        mix ^= hal::tcgen05_ld_32x32b_x1(tmem_base);
+        mix ^= hal::tcgen05_ld_32x32b_x1(tmem_warp_addr);
         hal::tcgen05_wait_ld();
     }
     hal::prevent_dce_u32(mix, sink);

@@ -533,10 +533,14 @@ __device__ __forceinline__ uint16_t cvt_e2m1x4_from_f32(float f0, float f1, floa
 #if HAL_NV_HAS_SM100_ALL
     uint16_t out;
     asm volatile(
-        "{\n\t.reg .b8 b0, b1;\n\t"
+        "{\n\t.reg .b8 b0, b1;\n\t.reg .u32 u0, u1, u_out;\n\t"
         "cvt.rn.satfinite.e2m1x2.f32 b0, %1, %2;\n\t"
         "cvt.rn.satfinite.e2m1x2.f32 b1, %3, %4;\n\t"
-        "mov.b16 %0, {b0, b1};\n\t}"
+        "cvt.u32.u8 u0, b0;\n\t"
+        "cvt.u32.u8 u1, b1;\n\t"
+        "shl.b32 u1, u1, 8;\n\t"
+        "or.b32 u_out, u0, u1;\n\t"
+        "cvt.u16.u32 %0, u_out;\n\t}"
         : "=h"(out) : "f"(f0), "f"(f1), "f"(f2), "f"(f3));
     return out;
 #else
@@ -548,21 +552,14 @@ __device__ __forceinline__ uint16_t cvt_e2m1x4_from_f32(float f0, float f1, floa
 
 __device__ __forceinline__ void cvt_roundtrip_e2m1x2_3ops(float& a, float& b) {
 #if HAL_NV_HAS_SM100_ALL
-    uint16_t packed;
     uint32_t f16x2_out;
     asm volatile(
-        "{\n\t.reg .b8 b0, b1;\n\t"
+        "{\n\t.reg .b8 b0;\n\t"
         "cvt.rn.satfinite.e2m1x2.f32 b0, %1, %2;\n\t"
-        "mov.b8 b1, 0;\n\t"
-        "mov.b16 %0, {b0, b1};\n\t}"
-        : "=h"(packed) : "f"(a), "f"(b));
-    asm volatile(
-        "{\n\t.reg .b8 b0, b1;\n\t"
-        "mov.b16 {b0, b1}, %1;\n\t"
         "cvt.rn.f16x2.e2m1x2 %0, b0;\n\t}"
-        : "=r"(f16x2_out) : "h"(packed));
-    asm volatile("cvt.f32.f16 %0, %1;" : "=f"(a) : "h"(static_cast<uint16_t>(f16x2_out & 0xFFFFu)));
-    asm volatile("cvt.f32.f16 %0, %1;" : "=f"(b) : "h"(static_cast<uint16_t>(f16x2_out >> 16)));
+        : "=r"(f16x2_out) : "f"(a), "f"(b));
+    asm volatile("{ .reg .b16 lo, hi; mov.b32 {lo, hi}, %1; cvt.f32.f16 %0, lo; }"
+                 : "=f"(a) : "r"(f16x2_out));
 #else
     a = a * 0.5f + 0.25f;
     b = b * 0.5f + 0.125f;
@@ -1140,6 +1137,11 @@ __device__ __forceinline__ uint32_t make_tcgen05_mx_instr_desc(
     idesc |= ((m_dim >> 7) & 0x3u) << 27;
     idesc |= (a_sf_id & 0x3u) << 29;
     return idesc;
+}
+
+__device__ __forceinline__ uint32_t tcgen05_tmem_warp_addr(
+    uint32_t tmem_base, uint32_t warp_id_in_cta, uint32_t col_offset = 0u) {
+    return tmem_base + (((warp_id_in_cta & 3u) * 32u) << 16) + col_offset;
 }
 
 __device__ __forceinline__ void tcgen05_alloc_1sm(uint32_t s_tmem_addr, uint32_t num_cols) {

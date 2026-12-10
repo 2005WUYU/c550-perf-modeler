@@ -243,29 +243,40 @@ __global__ void probe_clock_overhead_kernel(uint32_t* out_ovh, uint64_t* sink) {
     hal::prevent_dce_u64(s_dep, sink);
 }
 
-// Multi-SM L2 Cross-Die (NV-HBI) vs Intra-Die Latency Probe
+// Multi-SM L2 Cross-Die (NV-HBI) vs Intra-Die Latency Probe:
+// Every SM probes the exact same L2 home cache line (`buf[0]`) via `.cg` (bypassing L1)
+// with a true data dependency chain so home-die SMs and NV-HBI remote-die SMs expose their
+// true cross-die L2 hit latency spread without averaging out across slices.
 __global__ void probe_l2_multism_die_asymmetry_kernel(
-    const uint64_t* __restrict__ buf, size_t stride_u64, int num_probes,
-    uint32_t* out_sm_median_cycles, uint32_t* out_smids, uint64_t* sink) {
+    const uint64_t* __restrict__ buf, int num_probes,
+    uint32_t* out_sm_min_cycles, uint32_t* out_smids, uint64_t* sink) {
     if (threadIdx.x != 0u) return;
     __shared__ uint64_t s_dep;
     const uint32_t s_addr = hal::cvta_smem_u32(&s_dep);
+    uint64_t val = 0ull;
     uint64_t acc = 0ull;
     uint64_t min_lat = ~0ull;
-    uint64_t sum_lat = 0ull;
 
-    for (int i = 0; i < num_probes; ++i) {
-        const uint64_t* ptr = buf + static_cast<size_t>((i + blockIdx.x * 7) % num_probes) * stride_u64;
-        const uint64_t c0 = hal::read_clock64();
-        const uint64_t val = hal::ld_global_cg_u64(ptr);
-        hal::st_shared_u64(s_addr, val);
-        const uint64_t c1 = hal::read_clock64();
-        const uint64_t dt = (c1 > c0) ? (c1 - c0) : 0ull;
-        if (dt < min_lat) min_lat = dt;
-        sum_lat += dt;
+    // Warm the home L2 line into L2 and stabilize instruction cache
+    for (int w = 0; w < 8; ++w) {
+        val = hal::ld_global_cg_u64(buf + (val & 0ull));
         acc ^= val;
     }
-    out_sm_median_cycles[blockIdx.x] = static_cast<uint32_t>(sum_lat / static_cast<uint64_t>(num_probes));
+
+    const int outer = std::max(1, num_probes / 4);
+    for (int i = 0; i < outer; ++i) {
+        CALIB_REP_4({
+            const uint64_t* ptr = buf + (val & 0ull);
+            const uint64_t c0 = hal::read_clock64();
+            val = hal::ld_global_cg_u64(ptr);
+            hal::st_shared_u64(s_addr, val);
+            const uint64_t c1 = hal::read_clock64();
+            const uint64_t dt = (c1 > c0) ? (c1 - c0) : 0ull;
+            if (dt > 0ull && dt < min_lat) min_lat = dt;
+            acc ^= val;
+        })
+    }
+    out_sm_min_cycles[blockIdx.x] = static_cast<uint32_t>(min_lat == ~0ull ? 0ull : min_lat);
     out_smids[blockIdx.x] = hal::read_smid();
     hal::prevent_dce_u64(acc ^ s_dep ^ min_lat, sink);
 }
@@ -609,7 +620,7 @@ JsonValue run_hierarchy_topology_benchmarks(
         DeviceBuffer<uint32_t> d_sm_lats(n_sms);
         DeviceBuffer<uint32_t> d_smids(n_sms);
         probe_l2_multism_die_asymmetry_kernel<<<n_sms, 32>>>(
-            d_ring.data(), stride_u64, kNumProbes, d_sm_lats.data(), d_smids.data(), d_sink64.data());
+            d_ring.data(), 64, d_sm_lats.data(), d_smids.data(), d_sink64.data());
         CUDA_CHECK(cudaDeviceSynchronize());
         std::vector<uint32_t> h_sm_lats(n_sms);
         CUDA_CHECK(cudaMemcpy(h_sm_lats.data(), d_sm_lats.data(), n_sms * sizeof(uint32_t), cudaMemcpyDeviceToHost));

@@ -565,11 +565,18 @@ void probe_tcgen05_mma_1sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     const uint32_t tmem_sfb = tmem_base + 320u;
     const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
 
+    uint32_t mbar_phase = 0u;
+
     if constexpr (tcgen05_is_nvfp4<Kind>()) {
-        if (hal::wave_id_in_cta() == 0u) {
+        if (tid == 0u) {
             const uint64_t sfa_desc = hal::make_tcgen05_smem_desc(smem_sf, 16, 128, hal::Tcgen05SmemSwizzle::kNone);
+            hal::tcgen05_fence_after_thread_sync();
             hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfa, sfa_desc);
             hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfb, sfa_desc);
+            hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+            hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
+            mbar_phase ^= 1u;
+            hal::tcgen05_fence_before_thread_sync();
         }
         hal::cta_barrier();
     }
@@ -577,7 +584,6 @@ void probe_tcgen05_mma_1sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     const uint64_t da = hal::make_tcgen05_smem_desc(smem_a, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
     const uint64_t db = hal::make_tcgen05_smem_desc(smem_b, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
     const uint32_t idesc = build_tcgen05_idesc_for_kind<Kind>(false);
-    uint32_t mbar_phase = 0u;
 
     hal::cta_barrier();
     const uint64_t start_clk = hal::read_clock64();
@@ -657,11 +663,18 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     const uint32_t tmem_sfb = tmem_base + 320u;
     const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
 
+    uint32_t mbar_phase = 0u;
+
     if constexpr (tcgen05_is_nvfp4<Kind>()) {
-        if (hal::wave_id_in_cta() == 0u) {
+        if (tid == 0u) {
             const uint64_t sfa_desc = hal::make_tcgen05_smem_desc(smem_sf, 16, 128, hal::Tcgen05SmemSwizzle::kNone);
+            hal::tcgen05_fence_after_thread_sync();
             hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfa, sfa_desc);
             hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfb, sfa_desc);
+            hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+            hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
+            mbar_phase ^= 1u;
+            hal::tcgen05_fence_before_thread_sync();
         }
         hal::cluster_barrier();
     }
@@ -669,7 +682,6 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     const uint64_t da = hal::make_tcgen05_smem_desc(smem_a, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
     const uint64_t db = hal::make_tcgen05_smem_desc(smem_b, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
     const uint32_t idesc = build_tcgen05_idesc_for_kind<Kind>(true);
-    uint32_t mbar_phase = 0u;
 
     hal::cluster_barrier();
     const uint64_t start_clk = hal::read_clock64();
@@ -862,7 +874,7 @@ JsonValue calibrate_tcgen05_2sm(
 
 JsonValue run_tensor_core_benchmarks(const DeviceContext& ctx, const BenchmarkConfig& cfg) {
     if (cfg.verbose) {
-        std::printf("\n=== [3/5] Tensor Core (Wave MMA & Hopper Async WGMMA) ===\n");
+        std::printf("\n=== [3/5] Tensor Core (Wave MMA, Hopper WGMMA & Blackwell tcgen05) ===\n");
     }
     DeviceBuffer<uint64_t> d_clk(4);
     DeviceBuffer<uint32_t> d_sink(4);

@@ -99,7 +99,7 @@ class TestB300Calibrator(unittest.TestCase):
             )
         self.assertTrue(os.access(os.path.join(B300_DIR, "run_b300_calibration.sh"), os.X_OK))
 
-        for sub in ("include", "probes", "runner", "scripts"):
+        for sub in ("include", "probes", "runner"):
             root_sub = os.path.join(REPO_ROOT, sub)
             b300_sub = os.path.join(B300_DIR, sub)
             for cur_root, _, files in os.walk(root_sub):
@@ -111,6 +111,19 @@ class TestB300Calibrator(unittest.TestCase):
                     dst = os.path.join(b300_sub, rel_dir, fname) if rel_dir != "." else os.path.join(b300_sub, fname)
                     self.assertTrue(os.path.exists(dst), f"Missing synced file {dst}")
                     self.assertTrue(filecmp.cmp(src, dst, shallow=False), f"Out-of-sync file: {dst}")
+
+        for script_name in ("verify_isa.py", "verify_sass.py"):
+            self.assertTrue(
+                filecmp.cmp(
+                    os.path.join(REPO_ROOT, "scripts", script_name),
+                    os.path.join(B300_DIR, "scripts", script_name),
+                    shallow=False,
+                ),
+                f"Out-of-sync script: {script_name}",
+            )
+        # Ensure standalone B300 scripts/ contains only calibration/ISA tools (no unrelated repo bloat)
+        b300_scripts = sorted(os.listdir(os.path.join(B300_DIR, "scripts")))
+        self.assertEqual(b300_scripts, ["verify_isa.py", "verify_sass.py"])
 
         self.assertTrue(
             filecmp.cmp(
@@ -126,6 +139,30 @@ class TestB300Calibrator(unittest.TestCase):
                 shallow=False,
             )
         )
+
+    def test_b300_ptx_and_synchronization_regression_guards(self) -> None:
+        with open(os.path.join(REPO_ROOT, "include", "hal", "hal_nvidia_ptx.cuh"), "r", encoding="utf-8") as f:
+            ptx_hal = f.read()
+        self.assertNotIn("mov.b8", ptx_hal, "PTX mov does not support .b8")
+        self.assertNotIn("mov.b16 %0, {b0, b1}", ptx_hal)
+        self.assertIn("tcgen05_tmem_warp_addr", ptx_hal)
+
+        with open(os.path.join(REPO_ROOT, "include", "core", "background_stress.cuh"), "r", encoding="utf-8") as f:
+            bg_stress = f.read()
+        self.assertNotIn("if (tid == 0) d64[0] += hal::bitcast_u32_to_f32(hal::tcgen05_ld_32x32b_x1", bg_stress)
+
+        with open(os.path.join(REPO_ROOT, "probes", "03_movement", "intra_sm_movement_bench.cu"), "r", encoding="utf-8") as f:
+            intra_mv = f.read()
+        self.assertIn("tcgen05_tmem_warp_addr", intra_mv)
+        self.assertNotIn("if (hal::wave_id_in_cta() == 0u) {\n                CALIB_REP_16({\n                    hal::tcgen05_cp_32x128b_warpx4_1sm", intra_mv)
+
+        with open(os.path.join(REPO_ROOT, "probes", "01_compute", "pipeline_concurrency_bench.cu"), "r", encoding="utf-8") as f:
+            conc = f.read()
+        self.assertIn("tcgen05_tmem_warp_addr", conc)
+
+        with open(os.path.join(REPO_ROOT, "probes", "01_compute", "roofline_sweep_bench.cu"), "r", encoding="utf-8") as f:
+            roof = f.read()
+        self.assertIn("smem_buf[tid & 255u].x = v.x;\n            hal::cta_barrier();", roof)
 
     def test_verify_isa_sm100a_and_sm103a_rules(self) -> None:
         # Both sm_100a (with tcgen05 kind::i8) and sm_103a (excluding tcgen05 kind::i8) must pass

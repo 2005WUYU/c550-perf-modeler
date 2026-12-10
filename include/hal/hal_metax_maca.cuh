@@ -305,6 +305,10 @@ __device__ __forceinline__ uint32_t make_tcgen05_instr_desc(
 __device__ __forceinline__ uint32_t make_tcgen05_mx_instr_desc(
     uint32_t, uint32_t, uint32_t, uint32_t, uint32_t = 0u,
     uint32_t = 0u, uint32_t = 0u, uint32_t = 0u, uint32_t = 0u) { return 0; }
+__device__ __forceinline__ uint32_t tcgen05_tmem_warp_addr(
+    uint32_t tmem_base, uint32_t warp_id_in_cta, uint32_t col_offset = 0u) {
+    return tmem_base + (((warp_id_in_cta & 3u) * 32u) << 16) + col_offset;
+}
 __device__ __forceinline__ void tcgen05_alloc_1sm(uint32_t s, uint32_t) {
     *maca_resolve_smem_ptr<volatile uint32_t>(s) = 0u;
 }

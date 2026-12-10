@@ -182,10 +182,13 @@ __global__ void persistent_streaming_tc_gemm_stress_kernel(
     }
 
 #if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
-    if (tid == 0) d64[0] += hal::bitcast_u32_to_f32(hal::tcgen05_ld_32x32b_x1(tmem_base));
-    hal::tcgen05_wait_ld();
+    if (hal::wave_id_in_cta() == 0u) {
+        const uint32_t ld_val = hal::tcgen05_ld_32x32b_x1(tmem_base);
+        hal::tcgen05_wait_ld();
+        if (tid == 0u) d64[0] += hal::bitcast_u32_to_f32(ld_val);
+    }
     hal::cta_barrier();
-    if (tid < 32u) hal::tcgen05_dealloc_1sm(tmem_base, 128u);
+    if (hal::wave_id_in_cta() == 0u) hal::tcgen05_dealloc_1sm(tmem_base, 128u);
 #endif
 
     const uint64_t t_end = (tid == 0) ? hal::read_globaltimer() : 0ull;

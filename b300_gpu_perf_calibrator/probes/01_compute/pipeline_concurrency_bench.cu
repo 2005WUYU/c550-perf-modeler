@@ -339,7 +339,8 @@ void probe_tcgen05_tmem_overlap_kernel(
     hal::cta_barrier();
 
     const uint32_t tmem_base = s_tmem_addr;
-    const uint32_t tmem_epilogue = tmem_base + 128u;  // Disjoint TMEM column range [128..256)
+    const uint32_t tmem_epilogue =
+        hal::tcgen05_tmem_warp_addr(tmem_base, hal::wave_id_in_cta(), 128u);  // Disjoint TMEM [128..256)
     const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
     const uint64_t desc_a = hal::make_tcgen05_smem_desc(smem_a, 16, 128, hal::Tcgen05SmemSwizzle::k128B);
     const uint64_t desc_b = hal::make_tcgen05_smem_desc(smem_b, 16, 128, hal::Tcgen05SmemSwizzle::k128B);

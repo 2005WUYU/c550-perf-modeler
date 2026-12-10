@@ -42,13 +42,10 @@ template <IsaOp Op>
 constexpr int latency_insts_per_iter() {
     // kCvtE4m3x2Roundtrip executes 128 x 3 = 384 chained hardware CVT ops
     // (cvt.e4m3x2.f32 -> cvt.f16x2.e4m3x2 -> cvt.f32.f16).
-    // kCvtE2m1x2Roundtrip executes 128 x 4 = 512 chained hardware CVT ops
-    // (cvt.e2m1x2.f32 -> cvt.f16x2.e2m1x2 -> 2x cvt.f32.f16). All other ops execute 256 ops.
-    if constexpr (Op == IsaOp::kCvtE4m3x2Roundtrip) {
+    // kCvtE2m1x2Roundtrip executes 128 x 3 = 384 chained hardware CVT ops
+    // (cvt.e2m1x2.f32 -> cvt.f16x2.e2m1x2 -> cvt.f32.f16). All other ops execute 256 ops.
+    if constexpr (Op == IsaOp::kCvtE4m3x2Roundtrip || Op == IsaOp::kCvtE2m1x2Roundtrip) {
         return 384;
-    }
-    if constexpr (Op == IsaOp::kCvtE2m1x2Roundtrip) {
-        return 512;
     }
     return 256;
 }
@@ -323,7 +320,8 @@ __global__ void probe_isa_throughput_kernel(
                 uint16_t p3 = hal::cvt_e2m1x4_from_f32(f1, f3, f5, f7);
                 r0 ^= static_cast<uint32_t>(p0) | (static_cast<uint32_t>(p1) << 16);
                 r1 ^= static_cast<uint32_t>(p2) | (static_cast<uint32_t>(p3) << 16);
-                f0 += fc; f1 += fc;
+                f0 += fc; f1 += fc; f2 += fc; f3 += fc;
+                f4 += fc; f5 += fc; f6 += fc; f7 += fc;
             })
         }
     }

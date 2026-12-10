@@ -40,10 +40,18 @@ if command -v nvidia-smi >/dev/null 2>&1; then
     nvidia-smi --query-gpu=name,compute_cap,memory.total,clocks.max.sm,clocks.max.mem --format=csv,noheader || true
 fi
 
-# Auto-select sm_103a if supported by this nvcc, otherwise fall back cleanly to sm_100a
+# Auto-select architecture from GPU compute_cap + nvcc capability unless GPU_ARCH is overridden
 TARGET_ARCH="${GPU_ARCH:-}"
 if [ -z "${TARGET_ARCH}" ]; then
-    if nvcc --list-gpu-arch 2>/dev/null | grep -q "compute_103" || nvcc --help 2>/dev/null | grep -q "sm_103a"; then
+    CC_CAP=""
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        CC_CAP="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+    fi
+    if [ "${CC_CAP}" = "10.0" ]; then
+        TARGET_ARCH="sm_100a"
+    elif [ "${CC_CAP}" = "9.0" ]; then
+        TARGET_ARCH="sm_90a"
+    elif nvcc --list-gpu-arch 2>/dev/null | grep -q "compute_103" || nvcc --help 2>/dev/null | grep -q "sm_103a"; then
         TARGET_ARCH="sm_103a"
     else
         echo "[WARN] Installed nvcc does not list sm_103a (requires CUDA 12.9+); falling back to sm_100a."

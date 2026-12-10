@@ -288,14 +288,16 @@ double measure_sfu_lat(
     constexpr int kLo = 16;
     constexpr int kHi = 64;
     constexpr double kDelta = static_cast<double>(kHi - kLo) * 256.0;
+    constexpr uint32_t kInitHalf =
+        (Op == SfuOp::kEx2Bf16x2Approx || Op == SfuOp::kTanhBf16x2Approx) ? 0x3f003f00u : 0x38003800u;
 
     auto st = run_calibrated_metric(cfg, [&]() -> double {
         uint64_t c0 = 0, c1 = 0;
         probe_sfu_latency_kernel<Op><<<1, hal::kWaveSize>>>(
-            kLo, init_val, 0x38003800u, d_clk.data(), d_sink.data());
+            kLo, init_val, kInitHalf, d_clk.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(&c0, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
         probe_sfu_latency_kernel<Op><<<1, hal::kWaveSize>>>(
-            kHi, init_val, 0x38003800u, d_clk.data(), d_sink.data());
+            kHi, init_val, kInitHalf, d_clk.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(&c1, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
         return (c1 > c0) ? static_cast<double>(c1 - c0) / kDelta : 0.0;
     });

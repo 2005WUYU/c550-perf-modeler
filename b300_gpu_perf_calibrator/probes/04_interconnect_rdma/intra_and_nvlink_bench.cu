@@ -231,6 +231,21 @@ JsonValue run_intra_and_nvlink_benchmarks(
 
             const double total_bytes = static_cast<double>(grid_ctas) * rounds * 8192.0;
 
+            if (c_sz > 8u) {
+                cudaError_t probe_err = cudaLaunchKernelEx(
+                    &lcfg, probe_cluster_dsmem_ring_bw_kernel<DsmemRingMode::kPullLoadV4>,
+                    1, d_sink.data());
+                if (probe_err != cudaSuccess) {
+                    if (cfg.verbose) {
+                        std::printf("  [Interconnect] Skipping Cluster=%u DSMEM (%s)\n",
+                                    c_sz, cudaGetErrorString(probe_err));
+                    }
+                    cudaGetLastError();
+                    continue;
+                }
+                CUDA_CHECK(cudaDeviceSynchronize());
+            }
+
             auto run_dsmem_mode = [&](auto mode_tag) -> double {
                 constexpr DsmemRingMode M = decltype(mode_tag)::value;
                 auto st = run_calibrated_metric(cfg, [&]() -> double {
