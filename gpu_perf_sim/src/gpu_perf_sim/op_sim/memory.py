@@ -5172,12 +5172,23 @@ def compute_cohort_sector_union(
         and ar.movement_contract == "direct_register"
         and access.direction != "staged_global_to_shared"
     )
+    # Equal coordinate maps touch the same sectors. Reuse the separable
+    # interval union, preserving request multiplicity for independent loads
+    # and the original point-enumeration proof budget for each box.
+    repeated = (
+        len(taps) > 1
+        and all(t == taps[0] for t in taps[1:])
+        and sum(map(len, dim_seen_list)) == len(seen_axes)
+        and all(d.get("kind") == "affine" and len(d.get("terms", ())) <= 1 for d in taps[0][0])
+    )
     req_secs_acc = 0
     all_cohort_sec_ivs: List[Tuple[int, int]] = []
 
     for box, mult in box_counts.items():
         ax_map = dict(zip(all_ref_axes, box))
-        if is_separable_single_tap:
+        if repeated and len(taps) * math.prod(hi - lo for lo, hi in box) > 262144:
+            return _bounded_fallback_sector_union(access, cta_hi - cta_lo, sb, phys_key)
+        if is_separable_single_tap or repeated:
             d_nodes0, s_strides0 = taps[0]
             per_dim_coords: List[Tuple[int, ...]] = []
             empty_box = False
@@ -5257,7 +5268,8 @@ def compute_cohort_sector_union(
                 box_ivs = _merge_sector_intervals(raw_box_ivs)
 
             box_sec_cnt = _count_sector_intervals(box_ivs)
-            req_secs_acc += mult * box_sec_cnt * intra_cta_rep
+            requests = len(taps) if is_multi_tap_direct else 1
+            req_secs_acc += mult * box_sec_cnt * intra_cta_rep * requests
             all_cohort_sec_ivs.extend(box_ivs)
         else:
             # Coupled multi-dim (e.g. X[i, i]) or multi-tap access: joint evaluation over active axis box

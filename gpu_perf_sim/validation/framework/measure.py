@@ -62,15 +62,15 @@ def _time(torch, stream, start, end, call, batch):
             "submit_us": (t1 - t0) / (1e3 * batch), "wall_us": (t2 - t0) / (1e3 * batch)}
 
 
-def _case(torch, rt, stream, shape, placement):
-    from .forecast import DESIGN, Reduction, inputs
-    model = Reduction(placement).eval()
-    x = inputs(shape, 0)[0].to("cuda")
+def _case(torch, rt, stream, shape, placement, design):
+    from .forecast import Reduction, inputs
+    model = Reduction(placement, design).eval()
+    x = inputs(shape, 0, design)[0].to("cuda")
 
     def eager():
         return model(x)
 
-    for _ in range(DESIGN["warmup"]):
+    for _ in range(design["warmup"]):
         eager()
     stream.synchronize()
     graph = torch.cuda.CUDAGraph(keep_graph=True)
@@ -83,7 +83,7 @@ def _case(torch, rt, stream, shape, placement):
     except (AttributeError, RuntimeError, ValueError) as exc:
         report["node_error"] = str(exc)
     for version in (0, 1):
-        host, answer = inputs(shape, version)
+        host, answer = inputs(shape, version, design)
         x.copy_(host)
         report["checks"].append(torch.equal(eager().cpu(), answer))
         graph.replay()
@@ -93,10 +93,10 @@ def _case(torch, rt, stream, shape, placement):
     calls = {"eager": eager, "graph": graph.replay}
     start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
     for call in calls.values():
-        _time(torch, stream, start, end, call, DESIGN["warmup"])
-    for i in range(DESIGN["rounds"]):
+        _time(torch, stream, start, end, call, design["warmup"])
+    for i in range(design["rounds"]):
         for mode in tuple(calls)[::1 if i % 2 == 0 else -1]:
-            sample = _time(torch, stream, start, end, calls[mode], DESIGN["batch"])
+            sample = _time(torch, stream, start, end, calls[mode], design["batch"])
             report["samples"][mode].append(sample)
     return report
 
@@ -111,8 +111,13 @@ def collect(path):
     if (frozen["source_sha256"] != forecast.source_hash()
             or frozen["forecast_script_sha256"] != digest(Path(forecast.__file__).read_bytes())
             or frozen["torch"] != str(torch.__version__)
-            or encode(frozen["design"]) != encode(forecast.DESIGN)):
+            or encode(frozen["design"]) not in (encode(forecast.DESIGN), encode(forecast.TRANSFER))):
         raise ValueError("forecast source, runtime or design changed")
+    design = frozen["design"]
+    if [(r["shape"], r["placement"]) for r in frozen["cases"]] != [
+        (s, p) for s in design["shapes"] for p in design["placements"]
+    ]:
+        raise ValueError("unexpected case list")
     if torch.cuda.device_count() != 1:
         raise RuntimeError("expected exactly one visible device")
     rt = c.CDLL("libmcruntime.so")
@@ -129,7 +134,7 @@ def collect(path):
             print(shape, placement, flush=True)
             record = dict(shape=shape, placement=placement)
             try:
-                record.update(_case(torch, rt, stream, shape, placement))
+                record.update(_case(torch, rt, stream, shape, placement, design))
             except (ValueError, RuntimeError, AttributeError) as exc:
                 record["error"] = str(exc)
                 print("measurement error", exc, flush=True)

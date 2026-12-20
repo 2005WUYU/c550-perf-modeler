@@ -66,6 +66,14 @@ def _case(pred, obs, rounds):
         row[mode] = {"predicted_us": p, "device_median_us": m, "sample_count": len(values),
                      "ape_pct": None if None in (p, m) else 100 * abs(p - m) / m}
     row["faster_mode"] = _direction(row["eager"], row["graph"], MODES)
+    if "device_only_us" in pred:
+        baseline = pred["device_only_us"]
+        observed = row["eager"]["device_median_us"]
+        if not _positive(baseline):
+            raise ValueError("missing device-only counterfactual")
+        row["device_only"] = dict(predicted_us=baseline, device_median_us=observed,
+                                  ape_pct=None if observed is None else 100 * abs(baseline-observed)/observed)
+        row["device_only_faster_mode"] = _direction(row["device_only"], row["graph"], MODES)
 
     # A graph node listing may not be in execution order. Preserve multiplicities.
     kernels = [k for call in pred.get("calls", []) for k in call["kernels"]]
@@ -99,8 +107,10 @@ def compare(forecast_bytes: bytes, measurements: dict) -> dict:
 
     cases = {k: _case(p, obs[k], design.get("rounds")) for k, p in pred.items()}
     summary = {}
-    for mode in MODES:
-        errors = [r[mode]["ape_pct"] for r in cases.values() if r[mode]["ape_pct"] is not None]
+    for mode in (*MODES, "device_only"):
+        if not any(mode in r for r in cases.values()):
+            continue
+        errors = [r[mode]["ape_pct"] for r in cases.values() if r.get(mode, {}).get("ape_pct") is not None]
         summary[mode] = {"scored": len(errors), "mdape_pct": median(errors) if errors else None}
     placements = []
     for shape in dict.fromkeys(s for s, _ in cases):

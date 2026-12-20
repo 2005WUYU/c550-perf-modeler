@@ -1,0 +1,692 @@
+{
+  "cases": [
+    {
+      "calls": [
+        {
+          "chained_us": 3.865235134811607,
+          "coverage": "analytical_fallback",
+          "evaluations": 24,
+          "kernels": [
+            {
+              "grid": [
+                193,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "52b00046bb2eece24fcb2d1b8e31c0d79be83144b623fe1bf1b80ec839bd88e5",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.862985334540425,
+          "coverage": "analytical_fallback",
+          "evaluations": 24,
+          "kernels": [
+            {
+              "grid": [
+                193,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "69495407b169d8adf9946ce4c5360c8d01d9e111259905559e80b951ef220262",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 317292,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.8481400639553307,
+          "coverage": "analytical_fallback",
+          "evaluations": 32,
+          "kernels": [
+            {
+              "grid": [
+                49,
+                1,
+                1
+              ],
+              "threads": 512
+            }
+          ],
+          "plan_sha256": "e6218278555d5dcd7e798efc1ae08e728acbc2f6435598486d35331a7d964094",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 317292,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.269600028,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                2,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "c678de68ff463d236645e2328bbbcc88e9caf99a6c388cfaabda95b857d4517d",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 772,
+          "witness": "unwitnessed"
+        }
+      ],
+      "device_only_us": 14.845960561307361,
+      "eager_us": 32.42622291835402,
+      "gap_us": 3.1999999199999998,
+      "graph_coverage": "scoped_measured_near_empty",
+      "graph_us": 22.169959881307364,
+      "kernel_us": [
+        0.6652352148116072,
+        0.6629854145404247,
+        0.6481401439553305,
+        0.06960010800000009
+      ],
+      "limitations": [],
+      "placement": "after",
+      "pure_us": 2.0459608813073626,
+      "shape": [
+        193,
+        411
+      ],
+      "starvation_us": 30.380262037046677,
+      "targets": [
+        "aten.mul.Tensor",
+        "aten.add.Tensor",
+        "aten.sum.dim_IntList",
+        "aten.neg.default"
+      ],
+      "transient_bytes": 634584
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 3.865235134811607,
+          "coverage": "analytical_fallback",
+          "evaluations": 24,
+          "kernels": [
+            {
+              "grid": [
+                193,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "52b00046bb2eece24fcb2d1b8e31c0d79be83144b623fe1bf1b80ec839bd88e5",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.862985334540425,
+          "coverage": "analytical_fallback",
+          "evaluations": 24,
+          "kernels": [
+            {
+              "grid": [
+                193,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "69495407b169d8adf9946ce4c5360c8d01d9e111259905559e80b951ef220262",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 317292,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.531171054189037,
+          "coverage": "analytical_fallback",
+          "evaluations": 24,
+          "kernels": [
+            {
+              "grid": [
+                193,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "48f2b34d8cbd051f15d4dd1567e5cbc43e65f92a56e9d3e93d989f8736949fa1",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 317292,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.8481400639553307,
+          "coverage": "analytical_fallback",
+          "evaluations": 32,
+          "kernels": [
+            {
+              "grid": [
+                49,
+                1,
+                1
+              ],
+              "threads": 512
+            }
+          ],
+          "plan_sha256": "614bcd287e02b86ad514fbbc135b6d67054a6149fdbc30b95cba512331415ec3",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 317292,
+          "witness": "unwitnessed"
+        }
+      ],
+      "device_only_us": 15.1075315874964,
+      "eager_us": 32.435262606415826,
+      "gap_us": 3.19999992,
+      "graph_coverage": "scoped_measured_near_empty",
+      "graph_us": 22.431530907496402,
+      "kernel_us": [
+        0.6652352148116072,
+        0.6629854145404247,
+        0.3311711341890366,
+        0.6481401439553305
+      ],
+      "limitations": [],
+      "placement": "before",
+      "pure_us": 2.307531907496399,
+      "shape": [
+        193,
+        411
+      ],
+      "starvation_us": 30.127730698919514,
+      "targets": [
+        "aten.mul.Tensor",
+        "aten.add.Tensor",
+        "aten.neg.default",
+        "aten.sum.dim_IntList"
+      ],
+      "transient_bytes": 634584
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 10.10632250523593,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                640,
+                5,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "260c38f037603f3b35f61f942e9827f792a03835accde94a8ec5529e3be666ab",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 10.081249930343638,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                640,
+                5,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "bef402a3e0843642b1e6543dfb435686688ac4bb9e5d7d37db4ddcd2f8e36a02",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 3276800,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 5.477920793267647,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                160,
+                1,
+                1
+              ],
+              "threads": 512
+            }
+          ],
+          "plan_sha256": "481641eac57687965e30910f20cec54dcdd4978445de4a5d2f6eb0449ac9f18a",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 3238990,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.2504000220000004,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                5,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "ccbe74b05edf5655007afb0f7eba180ce3f2e8cc26f38b9c209f17f6154ae928",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 2560,
+          "witness": "unwitnessed"
+        }
+      ],
+      "device_only_us": 28.915893250847216,
+      "eager_us": 32.44696419429696,
+      "gap_us": 3.1999999199999998,
+      "graph_coverage": "scoped_measured_work_bearing",
+      "graph_us": 33.235891570847215,
+      "kernel_us": [
+        6.90632258523593,
+        6.881250010343638,
+        2.2779208732676475,
+        0.05040010200000006
+      ],
+      "limitations": [],
+      "placement": "after",
+      "pure_us": 16.115893570847216,
+      "shape": [
+        640,
+        1280
+      ],
+      "starvation_us": 6.7310708634497685,
+      "targets": [
+        "aten.mul.Tensor",
+        "aten.add.Tensor",
+        "aten.sum.dim_IntList",
+        "aten.neg.default"
+      ],
+      "transient_bytes": 6553600
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 10.10632250523593,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                640,
+                5,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "260c38f037603f3b35f61f942e9827f792a03835accde94a8ec5529e3be666ab",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 10.081249930343638,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                640,
+                5,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "bef402a3e0843642b1e6543dfb435686688ac4bb9e5d7d37db4ddcd2f8e36a02",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 3276800,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 6.662500091729278,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                640,
+                5,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "2d544557cbb5ccaa40c4eadbe447d50cce177f71d45806324e99db65bd486bd9",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 3276800,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 5.477920793267647,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                160,
+                1,
+                1
+              ],
+              "threads": 512
+            }
+          ],
+          "plan_sha256": "797aef09c4d614e2b9f18427fc72593f0d8b8857227dc965e14e5f8c94f26145",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 3238990,
+          "witness": "unwitnessed"
+        }
+      ],
+      "device_only_us": 32.327993320576496,
+      "eager_us": 32.50027825788648,
+      "gap_us": 3.1999999200000007,
+      "graph_coverage": "scoped_measured_work_bearing",
+      "graph_us": 36.64799164057649,
+      "kernel_us": [
+        6.90632258523593,
+        6.881250010343638,
+        3.462500171729278,
+        2.2779208732676475
+      ],
+      "limitations": [],
+      "placement": "before",
+      "pure_us": 19.527993640576494,
+      "shape": [
+        640,
+        1280
+      ],
+      "starvation_us": 3.3722848573099666,
+      "targets": [
+        "aten.mul.Tensor",
+        "aten.add.Tensor",
+        "aten.neg.default",
+        "aten.sum.dim_IntList"
+      ],
+      "transient_bytes": 6553600
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 23.09001454141864,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                1024,
+                9,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "27b0fe32d196075baafb85fb55ca4c8237dbac886856f810eebcf07a4a4a038a",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 26.162243598494882,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                1024,
+                9,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "4c6c38b5ee242e40512f9c7edf8cc6c6dabcab95a2dc017025fb230b8a4a7807",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 10.01041417884595,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                256,
+                1,
+                1
+              ],
+              "threads": 256
+            }
+          ],
+          "plan_sha256": "b880c22d75c8926d7aef203d5601bf0147ddeaa40f90325115c84f09e731baba",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.2312000160000003,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                8,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "a0c110479bfb96ce4afffac4378c500e931fbbcae4014005650026cfd77ec07f",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 4096,
+          "witness": "unwitnessed"
+        }
+      ],
+      "device_only_us": 62.49387233475947,
+      "eager_us": 62.57053302123105,
+      "gap_us": 3.1999999200000016,
+      "graph_coverage": "scoped_measured_work_bearing",
+      "graph_us": 66.81387065475947,
+      "kernel_us": [
+        19.89001462141864,
+        22.96224367849488,
+        6.810414258845951,
+        0.03120009600000003
+      ],
+      "limitations": [
+        "1:v1:unknown_resident_locations",
+        "2:v2:unknown_resident_locations"
+      ],
+      "placement": "after",
+      "pure_us": 49.69387265475947,
+      "shape": [
+        1024,
+        2304
+      ],
+      "starvation_us": 0.12666068522135415,
+      "targets": [
+        "aten.mul.Tensor",
+        "aten.add.Tensor",
+        "aten.sum.dim_IntList",
+        "aten.neg.default"
+      ],
+      "transient_bytes": 18874368
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 23.09001454141864,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                1024,
+                9,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "27b0fe32d196075baafb85fb55ca4c8237dbac886856f810eebcf07a4a4a038a",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 26.162243598494882,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                1024,
+                9,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "4c6c38b5ee242e40512f9c7edf8cc6c6dabcab95a2dc017025fb230b8a4a7807",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 19.667122006537603,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                1024,
+                9,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "dd1dbc9769bf0b88d23a6f6832ff7f255cd4a5e474b32fbab1c4bffa1ff80e0c",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 10.01041417884595,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                256,
+                1,
+                1
+              ],
+              "threads": 256
+            }
+          ],
+          "plan_sha256": "a41e76fb58a2df6fe516b70f6f2aa0bec8779fef3662643e2fcfa091a444efe4",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        }
+      ],
+      "device_only_us": 78.92979432529707,
+      "eager_us": 79.00645501176844,
+      "gap_us": 3.1999999199999998,
+      "graph_coverage": "scoped_measured_work_bearing",
+      "graph_us": 83.24979264529706,
+      "kernel_us": [
+        19.89001462141864,
+        22.96224367849488,
+        16.4671220865376,
+        6.810414258845951
+      ],
+      "limitations": [
+        "1:v1:unknown_resident_locations",
+        "2:v2:unknown_resident_locations",
+        "3:v3:unknown_resident_locations"
+      ],
+      "placement": "before",
+      "pure_us": 66.12979464529707,
+      "shape": [
+        1024,
+        2304
+      ],
+      "starvation_us": 0.12666068522135415,
+      "targets": [
+        "aten.mul.Tensor",
+        "aten.add.Tensor",
+        "aten.neg.default",
+        "aten.sum.dim_IntList"
+      ],
+      "transient_bytes": 18874368
+    }
+  ],
+  "design": {
+    "batch": 64,
+    "cache": "cold_input_adjacent_outputs",
+    "eager_estimator": "simpy_with_prior_host_submission",
+    "expression": "quadratic",
+    "graph_estimator": "single_capture",
+    "iterations_per_call": 1,
+    "numerics": "fp32_exact_integer_inputs",
+    "order": "alternate eager and graph first within each case",
+    "placements": [
+      "after",
+      "before"
+    ],
+    "rounds": 12,
+    "scope": "per-call device event time, repeated resident input, no host transfer",
+    "score": "per-case median device event us, absolute percentage error vs measured, direction of mode and placement differences, kernel launch geometry multiset",
+    "seed": 82847,
+    "selection": "local_stream_amortized",
+    "shapes": [
+      [
+        193,
+        411
+      ],
+      [
+        640,
+        1280
+      ],
+      [
+        1024,
+        2304
+      ]
+    ],
+    "warmup": 12
+  },
+  "forecast_script_sha256": "e5a3d8048ca5418b89a721a4f34d62ef9408f925bebc894dc789294673970396",
+  "host": {
+    "samples": 72,
+    "source_sha256": "08bd1a4683869fc51b7df47a52950773a87fd6b2608007a02dfaf96d72de738a",
+    "submit_per_call_us": 8.106283854166666
+  },
+  "profile": "metax_c550_v1_3",
+  "profile_sha256": "1aba9a0a63e64b5896d2f1bea89e3c8cbc1b0f95368ec325d7c4320780d923f0",
+  "python": "3.10.10",
+  "source_sha256": "2b04ac1bc2654da82bf2f10209e50ca450baead97bba86a2095da609ca808965",
+  "torch": "2.10.0+metax3.8.0.7"
+}
