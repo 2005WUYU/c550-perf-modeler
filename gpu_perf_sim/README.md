@@ -4,7 +4,7 @@
 
 当前实现处于算子层，可从数学表达式出发在 CPU 上分析受支持的单卡计算、比较执行计划。模型或框架改变时，同一段数学可能重新拆分或融合，所以核心按计算与访存机制建模。通用框架导入、运行时调度与整模前瞻预测尚未打通。
 
-首次接手请读[开发交接](HANDOFF.md)，了解产品目标、输入输出、失败记录和复跑步骤。准备引入外部代码时，先查[上游源码核查](validation/upstream/SOURCE_REVIEW.md)与[已接入的实现](validation/upstream/README.md)。
+首次接手请先读[当前任务](NEXT_PROMPT.md)，再读[开发交接](HANDOFF.md)，了解产品目标、输入输出、失败记录和复跑步骤。准备引入外部代码时，先查[上游源码核查](validation/upstream/SOURCE_REVIEW.md)与[已接入的实现](validation/upstream/README.md)。
 
 ## 先跑一次离线预测
 
@@ -32,7 +32,7 @@ python3 examples/offline.py --json
 
 ## 跨调用串行预测
 
-[串链验证报告](validation/SERIAL.md)给出了两段数学定义如何传递中间张量、计价一次整图重放，以及怎样用 SimPy 模拟主机派发。中间写覆盖由 ISL 验证。GPU 核计划仍按各自的连续入队时间选择。示例中的主机耗时是假设，仅用于敏感性分析。
+[串链验证报告](validation/SERIAL.md)给出了两段数学定义如何传递中间张量、计价一次整图重放，以及怎样用 SimPy 模拟主机派发。中间写覆盖由 ISL 验证。本实验按各自的连续入队时间选择计划。要按纯核时间搜索，用 `run = simulate_serial(specs, hw, selection_objective="pure_kernel")`，通过 `run.T_hw_attainable_us` 和 `run.resource_bill()` 读取时间和资源。示例中的主机耗时是假设，仅用于敏感性分析。
 
 从本目录运行以下命令。依赖只写入新建的临时目录。
 
