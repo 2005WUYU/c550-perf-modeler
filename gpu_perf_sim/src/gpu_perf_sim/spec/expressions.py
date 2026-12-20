@@ -57,7 +57,7 @@ _UNARY_OPS = frozenset(
 _BINARY_OPS = frozenset(
     {"add", "sub", "mul", "div", "max", "min", "lt", "le", "eq", "and", "or", "xor"}
 )
-_COMBINE_OPS = frozenset({"sum", "max", "min", "prod", "custom"})
+_DEFINED_COMBINE_OPS = frozenset({"sum", "max", "min", "prod"})
 _EMIT_MODES = frozenset({"final", "prefix"})
 _FOLD_ORDERS = frozenset({"permutable", "fixed"})
 _SCAN_ORDERS = frozenset({"fixed", "associative_if_allowed"})
@@ -693,7 +693,11 @@ class Guard(Expr):
 
 @dataclass(frozen=True)
 class Fold(Expr):
-    """Associative/ordered reduction (emit='final') or scalar prefix fold (emit='prefix')."""
+    """Associative/ordered reduction (emit='final') or scalar prefix fold (emit='prefix').
+
+    The reserved "custom" spelling can be represented for import. It has no
+    combine expression, so a workload containing it cannot be validated.
+    """
 
     axes: Tuple[str, ...]
     combine: CombineOp
@@ -712,8 +716,8 @@ class Fold(Expr):
             if a in seen:
                 raise ValueError(f"Duplicate axis {a!r} in Fold.axes")
             seen.add(a)
-        if self.combine not in _COMBINE_OPS:
-            raise ValueError(f"Unsupported Fold.combine {self.combine!r}")
+        if self.combine != "custom":
+            self.validate_combine()
         if not isinstance(self.expr, Expr):
             raise TypeError("Fold.expr must be Expr")
         if self.init is not None and not isinstance(self.init, Expr):
@@ -726,6 +730,10 @@ class Fold(Expr):
             not isinstance(p, AffinePredicate) for p in self.predicates
         ):
             raise TypeError("Fold.predicates must be a tuple of AffinePredicate")
+
+    def validate_combine(self) -> None:
+        if self.combine not in _DEFINED_COMBINE_OPS:
+            raise ValueError(f"Unsupported Fold.combine {self.combine!r} (undefined reduction semantics)")
 
 
 @dataclass(frozen=True)

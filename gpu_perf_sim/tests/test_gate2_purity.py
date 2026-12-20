@@ -1,6 +1,6 @@
 """Gate-2 Architectural & Lexical Purity Suite (G2.1 Lexical + G2.2 Interface + Mutation Rejection).
 
-Enforces the Permanent Architectural Charter across `src/gpu_perf_sim/{spec, analysis, strategy, search, op_sim}/`:
+Enforces the Permanent Architectural Charter across `src/gpu_perf_sim/{spec, analysis, strategy, search, op_sim, composition}/`:
   - G2.1: Token-aware lexical purity (zero operator-name templates, zero model-name hooks, zero vendor/chip/runtime
     tokens in identifiers, attributes, imports, string literals, and docstrings), zero forbidden package imports,
     and zero whole-workload statement-count dispatchers (`if len(workload.statements) == 4:`).
@@ -28,6 +28,7 @@ GATE2_PACKAGE_NAMES: Tuple[str, ...] = (
     "strategy",
     "search",
     "op_sim",
+    "composition",
 )
 
 FORBIDDEN_IMPORT_ROOTS: Tuple[str, ...] = (
@@ -484,7 +485,7 @@ def scan_g2_2_transforms_interface_purity(
 
 
 def iter_gate2_python_files(src_root: Path = SRC_GPU_PERF_SIM) -> List[Path]:
-    """Collect all `.py` files across existing Gate-2 packages `{spec, analysis, strategy, search, op_sim}`."""
+    """Collect all `.py` files across existing Gate-2 packages `{spec, analysis, strategy, search, op_sim, composition}`."""
     files: List[Path] = []
     for pkg in GATE2_PACKAGE_NAMES:
         pkg_dir = src_root / pkg
@@ -546,7 +547,7 @@ def test_closed_op_sim_operators_package_is_deleted() -> None:
 
 
 def test_g2_1_and_g2_2_live_codebase_purity() -> None:
-    """Run G2.1 + G2.2 across all existing packages in `src/gpu_perf_sim/{spec, analysis, strategy, search, op_sim}`."""
+    """Run G2.1 + G2.2 across all existing packages in `src/gpu_perf_sim/{spec, analysis, strategy, search, op_sim, composition}`."""
     py_files = iter_gate2_python_files(SRC_GPU_PERF_SIM)
     assert len(py_files) >= 10, f"Expected >= 10 Python files under Gate-2 packages, found {len(py_files)}"
 
@@ -651,12 +652,17 @@ class TensorProperty:
 def test_deliberate_mutation_rejection_in_tmp_path(tmp_path: Path) -> None:
     """Inject synthetic violations (a)-(e) into a temporary Gate-2 package tree and assert 100% detection."""
     pkg_root = tmp_path / "src" / "gpu_perf_sim"
-    for pkg in ("spec", "analysis", "strategy", "search", "op_sim"):
+    for pkg in GATE2_PACKAGE_NAMES:
         (pkg_root / pkg).mkdir(parents=True, exist_ok=True)
         (pkg_root / pkg / "__init__.py").write_text('"""Clean module."""\n', encoding="utf-8")
 
     # Baseline clean tree passes with 0 violations
     assert scan_directory_tree_gate2(tmp_path, pkg_root) == []
+
+    forbidden = pkg_root / "composition" / "mut_compose.py"
+    forbidden.write_text("import perf_modeler\n", encoding="utf-8")
+    assert any("mut_compose.py" in v for v in scan_directory_tree_gate2(tmp_path, pkg_root))
+    forbidden.unlink()
 
     # Mutation (a): `"flash_attn"` string literal inside search/
     mut_a = pkg_root / "search" / "mut_a.py"

@@ -1,0 +1,15 @@
+{
+  "seed": 20261220,
+  "cases": 516,
+  "random_cases": 512,
+  "launches": 8266,
+  "matched_at_reference_precision_us": 0.001,
+  "max_abs_delta_vs_rounded_reference_us": {
+    "gpu_busy_us": 0.0004999718314877555,
+    "host_dispatch_total_us": 0.0004991515090964072,
+    "exposed_host_starvation_us": 0.0004998481101914365,
+    "exposed_cp_gap_us": 0.0004979634169108849,
+    "sync_tail_us": 0.0004997625404694617,
+    "wall_us": 0.0004990116458429839
+  }
+}

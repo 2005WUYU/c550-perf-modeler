@@ -549,12 +549,15 @@ class Update(Statement):
             raise TypeError("Update.indices must be a tuple of IndexExpr")
         if not isinstance(self.expr, Expr):
             raise TypeError("Update.expr must be Expr")
-        if self.combine not in _UPDATE_COMBINES:
-            raise ValueError(f"Unsupported Update.combine {self.combine!r}")
+        self.validate_combine()
         if not isinstance(self.domain, Domain):
             raise TypeError("Update.domain must be Domain")
         if not isinstance(self.require_atomic_visibility, bool):
             raise TypeError("Update.require_atomic_visibility must be bool")
+
+    def validate_combine(self) -> None:
+        if self.combine not in _UPDATE_COMBINES:
+            raise ValueError(f"Unsupported Update.combine {self.combine!r}")
 
 
 @dataclass(frozen=True)
@@ -719,6 +722,7 @@ class WorkloadSpec:
                     active_scan=None,
                 )
             elif isinstance(stmt, Update):
+                stmt.validate_combine()
                 self._validate_write_target(stmt.target, stmt.indices, tensor_map, "Update")
                 self._validate_domain(stmt.domain, axis_map, enclosing_axes=set())
                 domain_axes = set(stmt.domain.axes)
@@ -942,6 +946,7 @@ class WorkloadSpec:
                 expr.otherwise, active_axes, all_axes, tensor_map, bound_vars, active_scan
             )
         elif isinstance(expr, Fold):
+            expr.validate_combine()
             if expr.emit == "prefix" and not is_let_root:
                 raise ValueError("Fold with emit='prefix' must be the root Expr of a LetBinding")
             inner_axes = set(active_axes)

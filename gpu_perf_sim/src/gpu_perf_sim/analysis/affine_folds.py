@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from gpu_perf_sim.spec import (
     Axis, AxisRef, Binary, ConstInt, ConstVal, Domain, Expr, Fold, LetBinding,
-    LinearIndex, Load, StoreOutput, Unary, Var, WorkloadSpec, ax,
+    LinearIndex, Load, StoreOutput, Unary, Update, Var, WorkloadSpec, ax,
     free_axes_ordered, rename_expr, walk_ast,
 )
 
@@ -71,7 +71,7 @@ def _extract(spec: WorkloadSpec) -> list[LetBinding | StoreOutput]:
     return body
 
 
-def _access(isl, dims, extents, read: Load, shape) -> isl.Map | None:
+def _access(isl, dims, extents, read: Load | StoreOutput, shape) -> isl.Map | None:
     """Total relation from a traversal to *logical* coordinates in one view."""
     # User labels never enter ISL's parser. The only tokens are generated
     # dimension identifiers, decimal integers and fixed punctuation.
@@ -89,12 +89,39 @@ def _access(isl, dims, extents, read: Load, shape) -> isl.Map | None:
             return None
     box = " and ".join(f"0 <= {names[d]} < {int(extents[d])}" for d in dims)
     relation = isl.Map("{ [" + ",".join(names.values()) + "] -> [" +
-                       ",".join(coords) + "] : " + box + " }")
-    bounds = " and ".join(f"0 <= t{i} < {int(n)}" for i, n in enumerate(shape))
-    outputs = ",".join(f"t{i}" for i in range(len(shape)))
-    if not relation.range().is_subset(isl.Set("{ [" + outputs + "] : " + bounds + " }")):
+                       ",".join(coords) + "] : " + (box or "true") + " }")
+    if not relation.range().is_subset(_view_domain(isl, shape)):
         return None
     return relation
+
+
+def _view_domain(isl, shape):
+    bounds = " and ".join(f"0 <= t{i} < {int(n)}" for i, n in enumerate(shape))
+    outputs = ",".join(f"t{i}" for i in range(len(shape)))
+    return isl.Set("{ [" + outputs + "] : " + (bounds or "true") + " }")
+
+
+def proves_full_store(spec: WorkloadSpec, tensor: str) -> bool:
+    """Check that one unmasked affine writer defines each element exactly once."""
+    try:
+        import islpy as isl
+    except ModuleNotFoundError as exc:
+        if exc.name == "islpy":
+            raise ModuleNotFoundError("Intermediate coverage checks require islpy (the 'stream' extra)") from exc
+        raise
+
+    if spec.global_predicates or spec.segmented_axes or any(not isinstance(a, Axis) for a in spec.axes):
+        return False
+    if any(isinstance(s, Update) and s.target == tensor for s in spec.body):
+        return False
+    writers = [s for s in spec.body if isinstance(s, StoreOutput) and s.tensor == tensor]
+    if len(writers) != 1 or writers[0].domain.predicates:
+        return False
+    shape = next(t.shape for t in spec.tensors if t.name == tensor)
+    extents = {a.name: a.extent for a in spec.axes}
+    relation = _access(isl, writers[0].domain.axes, extents, writers[0], shape)
+    return (relation is not None and relation.is_injective()
+            and relation.range().is_equal(_view_domain(isl, shape)))
 
 
 def _aligned(isl, binding, consumer, extents, tensors) -> Fold:

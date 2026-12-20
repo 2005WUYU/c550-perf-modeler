@@ -6178,16 +6178,15 @@ def _count_statement_ops(
                 red_dt = _infer_expr_dtype(
                     eff_fold.expr, tensor_map, var_dtypes, cur_slot_dts, state_at_dtypes
                 )
-                if red_dt.is_integer:
-                    k = "int_mul" if eff_fold.combine == "prod" else "int_alu"
-                elif eff_fold.combine == "sum":
-                    k = "add"
-                    vfp_by_dt[red_dt.value] = vfp_by_dt.get(red_dt.value, 0.0) + inner_points
+                if eff_fold.combine == "sum":
+                    k = "int_alu" if red_dt.is_integer else "add"
                 elif eff_fold.combine == "prod":
-                    k = "mul"
-                    vfp_by_dt[red_dt.value] = vfp_by_dt.get(red_dt.value, 0.0) + inner_points
+                    k = "int_mul" if red_dt.is_integer else "mul"
+                elif eff_fold.combine in ("min", "max"):
+                    k = "int_alu" if red_dt.is_integer else "max_min"
                 else:
-                    k = "max_min"
+                    raise ValueError(f"Unsupported Fold.combine {eff_fold.combine!r} in operation counts")
+                if not red_dt.is_integer:
                     vfp_by_dt[red_dt.value] = vfp_by_dt.get(red_dt.value, 0.0) + inner_points
                 counts[k] = counts.get(k, 0.0) + inner_points
             return counts, cvt_pairs, vfp_by_dt

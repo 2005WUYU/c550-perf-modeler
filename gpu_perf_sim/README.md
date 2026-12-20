@@ -30,9 +30,23 @@ python3 examples/offline.py --json
 
 三列是不同执行方式下的时间，不能相加。穷举只能找到模型在给定空间内的首选。[第三轮真机复核](validation/plan_check/ROUND3.md)中，这两组首选实测分别比三个实现中最快的慢 51.32% 和 3.99%。另测四个新尺寸，12 个实现数值都通过，但四次首选均落后于对照，损失中位数为 30.35%。当前模型仍不适合独立做最终选型。
 
+## 跨调用串行预测
+
+[串链验证报告](validation/SERIAL.md)给出了两段数学定义如何传递中间张量、计价一次整图重放，以及怎样用 SimPy 模拟主机派发。中间写覆盖由 ISL 验证。GPU 核计划仍按各自的连续入队时间选择。示例中的主机耗时是假设，仅用于敏感性分析。
+
+从本目录运行以下命令。依赖只写入新建的临时目录。
+
+```bash
+deps=$(mktemp -d)
+python3 -m pip install --target "$deps" --only-binary=:all: islpy==2026.2.2 simpy==4.1.1
+export PYTHONPATH="src:$deps" OPENBLAS_NUM_THREADS=1
+python3 profiles/restore.py
+python3 -m validation.serial_experiment --stream
+```
+
 ## 复现和验证
 
-下列命令在本目录执行。测试需要 pytest。第一条命令运行 Git 轻量版已验证的 117 项 CPU 测试。第二条命令复算六组归约的访存明细。其余命令从数学式生成一份预测记录，内含首选和两项实验对照。
+下列命令在本目录执行。测试需要 pytest。第一条命令运行 Git 轻量版 CPU 测试。缺少可选依赖时会跳过相应的串链用例。第二条命令复算六组归约的访存明细。其余命令从数学式生成一份预测记录，内含首选和两项实验对照。
 
 ```bash
 python3 -m pytest -q $(cat validation/offline_tests.txt)

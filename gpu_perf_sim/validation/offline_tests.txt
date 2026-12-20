@@ -15,3 +15,8 @@ tests/test_plan_check_matrix.py
 tests/test_fold_overlap.py
 tests/test_issue_and_wave_merge.py
 tests/test_round3_artifacts.py
+tests/test_undefined_combine.py
+tests/test_composition_timing.py
+tests/test_composition_cache.py
+tests/test_composition_stream.py
+tests/test_serial_composition.py

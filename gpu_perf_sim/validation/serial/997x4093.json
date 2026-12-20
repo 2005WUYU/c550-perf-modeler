@@ -1,0 +1,309 @@
+{
+  "kind": "cpu_model_consistency_only",
+  "plan_selection": "local_stream_amortized",
+  "profile": "metax_c550_v1_3",
+  "profile_digest": "1aba9a0a63e64b5896d2f1bea89e3c8cbc1b0f95368ec325d7c4320780d923f0",
+  "shape": [
+    997,
+    4093
+  ],
+  "calls": [
+    {
+      "plan_id": "plan_0003",
+      "evaluations": 45,
+      "search_completeness": "exhaustive_declared_space",
+      "witness_status": "unwitnessed",
+      "coverage_status": "analytical_fallback",
+      "pure_us": 17.44847755183847,
+      "warm_bytes_used": {},
+      "graph_if_separate_us": 31.06447855183847,
+      "graph_scope": "scoped_measured_work_bearing"
+    },
+    {
+      "plan_id": "plan_0021",
+      "evaluations": 27,
+      "search_completeness": "exhaustive_declared_space",
+      "witness_status": "unwitnessed",
+      "coverage_status": "analytical_fallback",
+      "pure_us": 0.03120009600000003,
+      "warm_bytes_used": {
+        "Y": 3988
+      },
+      "graph_if_separate_us": 15.743200095999999,
+      "graph_scope": "scoped_measured_near_empty"
+    }
+  ],
+  "serial_capture": {
+    "T_kernel_pure_us": 17.479677647838468,
+    "T_stream_chained_us": null,
+    "T_graph_replay_us": 32.21567764783847,
+    "T_standalone_event_us": null,
+    "graph_coverage": "scoped_measured_work_bearing",
+    "graph_segments": 1,
+    "evidence_ids": [
+      "p01.dispatch.launch_floor",
+      "p01.graph_replay.serial_chain_calibration",
+      "p01.graph_replay.serial_chain_holdout",
+      "p01.graph_replay.stateful_lifecycle",
+      "p01.dispatch.grid_curve",
+      "p10.residency.frontier",
+      "p10.residency.vector_pool",
+      "p10.residency.scalar_pool",
+      "p10.residency.shared_pool",
+      "p20.rate.fp32_fma",
+      "p20.lat.fp32_fma",
+      "p34.l2_survival.prime_interfere_probe",
+      "p31.tx.stride_sweep",
+      "p31.tx.alignment_sweep",
+      "p31.tx.mask_sweep",
+      "p31.tx.indirect_spread",
+      "p32.chase.l1_8kib",
+      "p32.chase.l2_local_512kib",
+      "p32.chase.l2_2mib",
+      "p32.chase.hbm_64mib",
+      "p30.stream.read",
+      "p30.stream.write",
+      "p30.stream.copy",
+      "p30.stream.triad",
+      "p30.cache.transition_ladder",
+      "p11.sync.shuffle"
+    ],
+    "limitations": []
+  },
+  "peak_workspace_bytes": 0,
+  "peak_intermediate_bytes": 3988,
+  "peak_transient_bytes": 3988,
+  "limitations": [],
+  "same_kernels_joined": {
+    "supported": true,
+    "reason": null,
+    "matched": true,
+    "split": {
+      "T_kernel_pure_us": 17.479677647838468,
+      "T_graph_replay_us": 32.21567764783847,
+      "peak_workspace_bytes": 0,
+      "hbm_read_bytes": 16443893,
+      "hbm_write_bytes": 20096,
+      "l2_service_bytes": 20299776,
+      "kernel_launches": 2
+    },
+    "joined": {
+      "T_kernel_pure_us": 17.47967764783847,
+      "T_graph_replay_us": 32.215677647838476,
+      "peak_workspace_bytes": 0,
+      "hbm_read_bytes": 16443893,
+      "hbm_write_bytes": 20096,
+      "l2_service_bytes": 20299776,
+      "kernel_launches": 2
+    },
+    "delta": {
+      "T_kernel_pure_us": 3.552713678800501e-15,
+      "T_graph_replay_us": 7.105427357601002e-15,
+      "peak_workspace_bytes": 0,
+      "hbm_read_bytes": 0,
+      "hbm_write_bytes": 0,
+      "l2_service_bytes": 0,
+      "kernel_launches": 0
+    },
+    "intermediate_bytes": {
+      "Y": 3988
+    }
+  },
+  "omitted_cache_transfer_control": {
+    "supported": true,
+    "reason": null,
+    "matched": false,
+    "split": {
+      "T_kernel_pure_us": 17.48502735698318,
+      "T_graph_replay_us": 32.221027356983186,
+      "peak_workspace_bytes": 0,
+      "hbm_read_bytes": 16447989,
+      "hbm_write_bytes": 20096,
+      "l2_service_bytes": 20299776,
+      "kernel_launches": 2
+    },
+    "joined": {
+      "T_kernel_pure_us": 17.47967764783847,
+      "T_graph_replay_us": 32.215677647838476,
+      "peak_workspace_bytes": 0,
+      "hbm_read_bytes": 16443893,
+      "hbm_write_bytes": 20096,
+      "l2_service_bytes": 20299776,
+      "kernel_launches": 2
+    },
+    "delta": {
+      "T_kernel_pure_us": -0.005349709144709891,
+      "T_graph_replay_us": -0.005349709144709891,
+      "peak_workspace_bytes": 0,
+      "hbm_read_bytes": -4096,
+      "hbm_write_bytes": 0,
+      "l2_service_bytes": 0,
+      "kernel_launches": 0
+    },
+    "intermediate_bytes": {
+      "Y": 3988
+    }
+  },
+  "transfer_control_plan_ids": [
+    "plan_0003",
+    "plan_0021"
+  ],
+  "phase_vectors_pure_device_clock": [
+    {
+      "kernel_id": "0/r0_k0",
+      "phase_id": "0/r0_k0_red_loop",
+      "device_id": "gpu:0",
+      "start_us": 0.0,
+      "duration_us": 17.133184905665612,
+      "occupied_cus": 104,
+      "active_cu_fraction": 1.0,
+      "resident_slot_fraction": 0.3004807692307692,
+      "hbm_read_bytes": 16443893,
+      "hbm_write_bytes": 0,
+      "hbm_read_bw_GBps": 959.7686063939184,
+      "hbm_write_bw_GBps": 0.0,
+      "hbm_bw_fraction": 0.654444243915574,
+      "comm_engine_occupancy": {
+        "copy_engine_frac": 0.0,
+        "compute_comm_cu_frac": 0.0,
+        "nic_egress_frac": 0.0,
+        "nic_ingress_frac": 0.0
+      },
+      "resource_domain_ids": [
+        "gpu:0:cu",
+        "gpu:0:hbm"
+      ],
+      "repetition_count": 1
+    },
+    {
+      "kernel_id": "0/r0_k0",
+      "phase_id": "0/r0_k0_red_epilogue",
+      "device_id": "gpu:0",
+      "start_us": 17.133184905665612,
+      "duration_us": 0.31529264617286173,
+      "occupied_cus": 104,
+      "active_cu_fraction": 1.0,
+      "resident_slot_fraction": 0.3004807692307692,
+      "hbm_read_bytes": 0,
+      "hbm_write_bytes": 16000,
+      "hbm_read_bw_GBps": 0.0,
+      "hbm_write_bw_GBps": 50.746505490102265,
+      "hbm_bw_fraction": 0.0359095642728807,
+      "comm_engine_occupancy": {
+        "copy_engine_frac": 0.0,
+        "compute_comm_cu_frac": 0.0,
+        "nic_egress_frac": 0.0,
+        "nic_ingress_frac": 0.0
+      },
+      "resource_domain_ids": [
+        "gpu:0:cu",
+        "gpu:0:hbm"
+      ],
+      "repetition_count": 1
+    },
+    {
+      "kernel_id": "1/r0_k0",
+      "phase_id": "1/r0_k0_parallel_phase",
+      "device_id": "gpu:0",
+      "start_us": 17.44847755183847,
+      "duration_us": 0.017164063137743837,
+      "occupied_cus": 8,
+      "active_cu_fraction": 0.07692307692307693,
+      "resident_slot_fraction": 0.004807692307692308,
+      "hbm_read_bytes": 0,
+      "hbm_write_bytes": 4096,
+      "hbm_read_bw_GBps": 0.0,
+      "hbm_write_bw_GBps": 238.63813405538465,
+      "hbm_bw_fraction": 0.16886663091498103,
+      "comm_engine_occupancy": {
+        "copy_engine_frac": 0.0,
+        "compute_comm_cu_frac": 0.0,
+        "nic_egress_frac": 0.0,
+        "nic_ingress_frac": 0.0
+      },
+      "resource_domain_ids": [
+        "gpu:0:cu",
+        "gpu:0:hbm"
+      ],
+      "repetition_count": 1
+    }
+  ],
+  "assumed_eager_streams": [
+    {
+      "wall_us": 21.979677647838468,
+      "gpu_busy_us": 17.479677647838468,
+      "host_dispatch_total_us": 2.0,
+      "exposed_host_starvation_us": 2.0,
+      "exposed_cp_gap_us": 0.5,
+      "sync_tail_us": 2.0,
+      "costs": {
+        "submit_us": 1.0,
+        "transit_us": 1.0,
+        "queued_gap_us": 0.5,
+        "sync_us": 2.0
+      },
+      "events": [
+        {
+          "index": 0,
+          "submit_start_us": 0,
+          "submit_end_us": 1.0,
+          "arrival_us": 2.0,
+          "device_start_us": 2.0,
+          "device_end_us": 19.44847755183847,
+          "kernel_pure_us": 17.44847755183847,
+          "exposed_host_starvation_us": 2.0,
+          "exposed_cp_gap_us": 0.0
+        },
+        {
+          "index": 1,
+          "submit_start_us": 1.0,
+          "submit_end_us": 2.0,
+          "arrival_us": 3.0,
+          "device_start_us": 19.94847755183847,
+          "device_end_us": 19.979677647838468,
+          "kernel_pure_us": 0.03120009600000003,
+          "exposed_host_starvation_us": 0.0,
+          "exposed_cp_gap_us": 0.5
+        }
+      ]
+    },
+    {
+      "wall_us": 43.031200096,
+      "gpu_busy_us": 17.479677647838468,
+      "host_dispatch_total_us": 40.0,
+      "exposed_host_starvation_us": 23.551522448161535,
+      "exposed_cp_gap_us": 0.0,
+      "sync_tail_us": 2.0,
+      "costs": {
+        "submit_us": 20.0,
+        "transit_us": 1.0,
+        "queued_gap_us": 0.5,
+        "sync_us": 2.0
+      },
+      "events": [
+        {
+          "index": 0,
+          "submit_start_us": 0,
+          "submit_end_us": 20.0,
+          "arrival_us": 21.0,
+          "device_start_us": 21.0,
+          "device_end_us": 38.448477551838465,
+          "kernel_pure_us": 17.44847755183847,
+          "exposed_host_starvation_us": 21.0,
+          "exposed_cp_gap_us": 0.0
+        },
+        {
+          "index": 1,
+          "submit_start_us": 20.0,
+          "submit_end_us": 40.0,
+          "arrival_us": 41.0,
+          "device_start_us": 41.0,
+          "device_end_us": 41.031200096,
+          "kernel_pure_us": 0.03120009600000003,
+          "exposed_host_starvation_us": 2.551522448161535,
+          "exposed_cp_gap_us": 0.0
+        }
+      ]
+    }
+  ]
+}

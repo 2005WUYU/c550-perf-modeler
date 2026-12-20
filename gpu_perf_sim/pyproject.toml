@@ -13,11 +13,12 @@ dependencies = [
 
 [project.optional-dependencies]
 affine = ["islpy==2026.2.2"]
+stream = ["islpy==2026.2.2", "simpy==4.1.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 addopts = "-q"

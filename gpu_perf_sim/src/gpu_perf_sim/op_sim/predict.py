@@ -11,7 +11,7 @@ import math
 import re
 import threading
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from gpu_perf_sim.op_sim.bounds import (
     canonicalize_dtype,
@@ -1460,6 +1460,76 @@ def _evaluate_graph_replay_delta_us(
     return None
 
 
+class GraphReplayEstimate(NamedTuple):
+    total_us: Optional[float]
+    coverage: str
+    evidence_ids: Tuple[str, ...] = ()
+    limitations: Tuple[str, ...] = ()
+
+
+def estimate_graph_replay(
+    comp: CompiledProfile,
+    pure_us: float,
+    kernel_count: int,
+    *,
+    topology: str = "serial_chain",
+    work_mode: Optional[str] = None,
+) -> GraphReplayEstimate:
+    """Apply one calibrated replay residual to a physical graph body."""
+    gm = comp.graph_replay_model
+    if gm is None:
+        return GraphReplayEstimate(
+            None, "unmeasured_graph_replay",
+            limitations=(
+                "Graph replay invocation overhead is unmeasured in HardwareProfile; "
+                "T_graph_replay_us is None without silent stream-timing fallback.",
+            ),
+        )
+    if kernel_count < 1:
+        return GraphReplayEstimate(None, "unmeasured_graph_replay")
+
+    topology = str(topology).strip().lower()
+    mode = work_mode.strip().lower() if isinstance(work_mode, str) and work_mode.strip() else None
+    average = pure_us / kernel_count
+    if isinstance(gm, CompiledGraphReplayModel):
+        if mode is None and "near_empty" in gm.knots_by_mode and "work_bearing" in gm.knots_by_mode:
+            light = gm.calibrated_body_per_node_us("near_empty", kernel_count) or 0.5
+            heavy = gm.calibrated_body_per_node_us("work_bearing", kernel_count) or 12.0
+            threshold = math.sqrt(max(1e-6, light) * max(1e-6, heavy))
+            mode = "near_empty" if average <= threshold else "work_bearing"
+        delta, status, matched = gm.query_response(kernel_count, work_mode=mode, topology=topology)
+    else:
+        delta = _evaluate_graph_replay_delta_us(gm, kernel_count, work_mode=mode, topology=topology)
+        status = str(gm.get("coverage_status", "covered")) if delta is not None else "unmeasured_graph_replay"
+        matched = mode
+
+    if delta is None:
+        coverage = status or "unmeasured_graph_replay"
+        return GraphReplayEstimate(
+            None, coverage,
+            limitations=(
+                f"Graph replay estimate unavailable ({coverage}); "
+                "T_graph_replay_us is None without extrapolation or stream-timing fallback.",
+            ),
+        )
+
+    coverage = "covered" if status == "measured" else status
+    if matched and matched != "default":
+        coverage = f"scoped_{status}_{matched}"
+    limitations: Tuple[str, ...] = ()
+    if isinstance(gm, CompiledGraphReplayModel) and matched is not None:
+        reference = gm.calibrated_body_per_node_us(matched, kernel_count)
+        if reference is not None and reference > 0 and not 0.25 * reference <= average <= 4.0 * reference:
+            coverage = f"scoped_{status}_{matched}_approximate_body_match"
+            limitations = (
+                "Graph replay residual was calibrated against a fused physical-DAG reference; "
+                "physical-body duration differs from the calibrated node body regime.",
+            )
+    raw_ids = gm.get("evidence_ids")
+    evidence = tuple(str(x) for x in raw_ids) if isinstance(raw_ids, (tuple, list)) else ()
+    return GraphReplayEstimate(pure_us + delta, coverage, evidence, limitations)
+
+
 def _summarize_program_timings(
     kernel_evals: Sequence[Mapping[str, Any]],
     comp: CompiledProfile,
@@ -1607,75 +1677,18 @@ def _summarize_program_timings(
         else 0.0
     )
 
-    t_graph_us: Optional[float] = None
-    graph_cov = "unmeasured_graph_replay"
-    graph_segs: Optional[Any] = None
-    timing_lims_list: List[str] = []
-
-    if comp.graph_replay_model is not None and len(kernel_evals) >= 1:
-        gm = comp.graph_replay_model
-        plan_meta = plan.metadata if (plan is not None and isinstance(plan.metadata, Mapping)) else {}
-        req_topo = str(plan_meta.get("graph_topology", "serial_chain")).strip().lower()
-        explicit_wm = plan_meta.get("graph_work_mode")
-        wm_str: Optional[str] = str(explicit_wm).strip().lower() if isinstance(explicit_wm, str) and explicit_wm.strip() else None
-
-        num_k = len(kernel_evals)
-        avg_pure_per_node = t_pure_us / float(max(1, num_k))
-        if wm_str is None and isinstance(gm, CompiledGraphReplayModel):
-            if "near_empty" in gm.knots_by_mode and "work_bearing" in gm.knots_by_mode:
-                ne_ref = gm.calibrated_body_per_node_us("near_empty", num_k) or 0.5
-                wb_ref = gm.calibrated_body_per_node_us("work_bearing", num_k) or 12.0
-                thresh_us = math.sqrt(max(1e-6, ne_ref) * max(1e-6, wb_ref))
-                wm_str = "near_empty" if avg_pure_per_node <= thresh_us else "work_bearing"
-
-        if isinstance(gm, CompiledGraphReplayModel):
-            delta_g, q_cov, matched_wm = gm.query_response(num_k, work_mode=wm_str, topology=req_topo)
-        else:
-            delta_g = _evaluate_graph_replay_delta_us(gm, num_k, work_mode=wm_str, topology=req_topo)
-            q_cov = str(gm.get("coverage_status", "covered")) if delta_g is not None else "unmeasured_graph_replay"
-            matched_wm = wm_str
-
-        if delta_g is not None:
-            t_graph_us = t_pure_us + delta_g
-            body_match_approx = False
-            if isinstance(gm, CompiledGraphReplayModel) and matched_wm is not None:
-                cal_body_node = gm.calibrated_body_per_node_us(matched_wm, num_k)
-                if cal_body_node is not None and cal_body_node > 0.0:
-                    if avg_pure_per_node < 0.25 * cal_body_node or avg_pure_per_node > 4.0 * cal_body_node:
-                        body_match_approx = True
-            if body_match_approx:
-                graph_cov = f"scoped_{q_cov}_{matched_wm}_approximate_body_match"
-                timing_lims_list.append(
-                    "Graph replay residual was calibrated against a fused physical-DAG reference; "
-                    "physical-body duration differs from the calibrated node body regime."
-                )
-            elif matched_wm and matched_wm != "default":
-                graph_cov = f"scoped_{q_cov}_{matched_wm}"
-            else:
-                graph_cov = "covered" if q_cov == "measured" else q_cov
-
-            # NEVER equate graph_segments = num_kernels without an explicit captured-graph partition!
-            if "graph_segments" in plan_meta:
-                graph_segs = plan_meta["graph_segments"]
-            else:
-                graph_segs = None
-            if isinstance(gm.get("evidence_ids"), (list, tuple)):
-                launch_eids_all.extend(str(x) for x in gm["evidence_ids"])
-        else:
-            graph_cov = q_cov if q_cov else "unmeasured_graph_replay"
-            graph_segs = None
-            timing_lims_list.append(
-                f"Graph replay estimate unavailable ({graph_cov}); "
-                "T_graph_replay_us is None without extrapolation or stream-timing fallback."
-            )
-
-    if comp.graph_replay_model is None:
-        graph_cov = "unmeasured_graph_replay"
-        graph_segs = None
-        timing_lims_list.append(
-            "Graph replay invocation overhead is unmeasured in HardwareProfile; "
-            "T_graph_replay_us is None without silent stream-timing fallback."
-        )
+    plan_meta = plan.metadata if plan is not None and isinstance(plan.metadata, Mapping) else {}
+    replay = estimate_graph_replay(
+        comp, t_pure_us, len(kernel_evals),
+        topology=plan_meta.get("graph_topology", "serial_chain"),
+        work_mode=plan_meta.get("graph_work_mode"),
+    )
+    t_graph_us = replay.total_us
+    graph_cov = replay.coverage
+    # Only explicit capture boundaries establish a segment count.
+    graph_segs = plan_meta.get("graph_segments") if t_graph_us is not None else None
+    launch_eids_all.extend(replay.evidence_ids)
+    timing_lims_list = list(replay.limitations)
     if not has_stream_floor:
         timing_lims_list.append(
             "Device-event stream launch floor is absent in HardwareProfile; "

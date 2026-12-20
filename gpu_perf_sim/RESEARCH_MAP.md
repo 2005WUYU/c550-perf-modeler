@@ -8,6 +8,7 @@
 
 | 来源 | 使用方式 | 当前证据 |
 |---|---|---|
+| [SimPy](https://pypi.org/project/simpy/4.1.1/) | [单流调度](src/gpu_perf_sim/composition/simpy_stream.py)使用离散事件环境、进程和 FIFO 队列，主机和设备并行推进 | [两核串链](validation/SERIAL.md)已检验组合守恒。单流合成案例对照只验证时间线逻辑 |
 | [ISL](https://libisl.sourceforge.io/) 与 [islpy](https://documen.tician.de/islpy/) | [可选前端](src/gpu_perf_sim/analysis/affine_folds.py)直接调用整数关系运算，验证两个作用域的索引是否逐点对应 | 同一归一化公式的三种写法在启用后获得相同的候选签名，见[输入对照](validation/upstream/README.md) |
 | [TileSight 周期排程器](validation/upstream/tilesight/README.md) | 原样引入独立排程模块和测试，另写适配脚本 | 两个小图验证依赖环与资源冲突。未替换设备性能求解器 |
 | [Microsoft BitBLAS BestFit](validation/upstream/bitblas/README.md) | 原样引入分配器，重放临时块生命周期 | 一个实际计划与三个合成序列区分活跃字节峰值和分配池容量。未假定目标设备采用该分配器 |

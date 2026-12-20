@@ -6,7 +6,8 @@
 
 | 上游 | 实际接入位置 | 复用边界 |
 |---|---|---|
-| [ISL](https://libisl.sourceforge.io/) 及 [islpy](https://documen.tician.de/islpy/) | [可选数学前端](../../src/gpu_perf_sim/analysis/affine_folds.py) | 使用标准 PyPI 的 `islpy==2026.2.2`，直接调用关系反转、复合和相等判断。项目负责把索引表示转为关系，以及不改变求值顺序的局部归约变换。 |
+| [SimPy 4.1.1](https://pypi.org/project/simpy/4.1.1/) | [单设备事件调度](../../src/gpu_perf_sim/composition/simpy_stream.py) | 复用 Environment、Store 与并发等待。主机、传输和设备按显式场景推进。与父仓库递推的[合成对照](../stream_comparison.json)只用于验证。 |
+| [ISL](https://libisl.sourceforge.io/) 及 [islpy](https://documen.tician.de/islpy/) | [可选数学前端](../../src/gpu_perf_sim/analysis/affine_folds.py) | 使用标准 PyPI 的 `islpy==2026.2.2`，直接调用关系反转、复合和相等判断。另在[串链](../SERIAL.md)用像集相等和单射检查中间张量是否完整写入。项目负责把索引表示转为关系，以及不改变求值顺序的局部归约变换。 |
 | [TileSight](tilesight/README.md) | [周期排程对照](tilesight/compare.py) | 保留 MIT 原件及上游测试。用两个合成图区分依赖下界、资源下界与存在具体排程的间隔。尚未将完整的实际设备计划映射为排他资源预留。 |
 | [Microsoft BitBLAS](bitblas/README.md) | [临时空间对照](bitblas/compare.py) | 保留 MIT 原件。将一个实际下沉计划及三个合成的生命周期序列交给 BestFit，核对具体内存池容量与同时活跃峰值。对齐和分配规则均为实验假设。 |
 
