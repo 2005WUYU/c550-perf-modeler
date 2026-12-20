@@ -216,3 +216,13 @@ def test_ast_scanners_catch_synthetic_violations() -> None:
     for tok in FORBIDDEN_OP_SIM_TOKENS:
         code = f"def f(gpu: str) -> int:\n    if gpu == {tok!r}:\n        return 1\n    return 0\n"
         assert scan_ast_forbidden_vendor_branches_and_literals(code, "synthetic.py", FORBIDDEN_OP_SIM_TOKENS)
+
+
+def test_framework_adapters_translate_math_without_choosing_plans() -> None:
+    violations = []
+    for package in ("spec", "analysis", "strategy", "search", "op_sim", "composition", "adapters"):
+        forbidden = (("op_sim", "strategy", "search", "composition", "hw_probe", "validation")
+                     if package == "adapters" else ("adapters", "torch"))
+        for path in _iter_python_files(SRC_ROOT / package):
+            violations.extend(scan_ast_forbidden_imports(path.read_text(), str(path), forbidden))
+    assert not violations, "\n".join(violations)

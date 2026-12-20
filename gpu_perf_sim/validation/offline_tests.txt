@@ -20,3 +20,4 @@ tests/test_composition_timing.py
 tests/test_composition_cache.py
 tests/test_composition_stream.py
 tests/test_serial_composition.py
+tests/test_torch_export_adapter.py

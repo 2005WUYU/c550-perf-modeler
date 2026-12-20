@@ -1,0 +1,544 @@
+{
+  "cases": [
+    {
+      "calls": [
+        {
+          "chained_us": 4.306474687546298,
+          "coverage": "analytical_fallback",
+          "evaluations": 24,
+          "kernels": [
+            {
+              "grid": [
+                257,
+                1,
+                1
+              ],
+              "threads": 256
+            }
+          ],
+          "plan_sha256": "f632961fa3b91abb65da17ff8d6df607c4a2738e82332f7afc49d04c1f8afca9",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.9255020008079535,
+          "coverage": "analytical_fallback",
+          "evaluations": 40,
+          "kernels": [
+            {
+              "grid": [
+                257,
+                1,
+                1
+              ],
+              "threads": 256
+            }
+          ],
+          "plan_sha256": "68f1a707d1c0ba320104385796bb857f1c014f8059ec9b4a08ff2f8922c24e57",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 529420,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.263200026,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                3,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "35a9a6acb271113133cdc6872d8dcc47925905d390f0a23359e883f0f8f879bd",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 1028,
+          "witness": "unwitnessed"
+        }
+      ],
+      "eager_us": 11.495176714354251,
+      "graph_coverage": "scoped_interpolated_near_empty_approximate_body_match",
+      "graph_us": 21.029726971110986,
+      "kernel_us": [
+        1.1064747675462976,
+        0.7255020808079534,
+        0.06320010599999978
+      ],
+      "limitations": [
+        "Graph replay residual was calibrated against a fused physical-DAG reference; physical-body duration differs from the calibrated node body regime."
+      ],
+      "placement": "after",
+      "pure_us": 1.8951769543542507,
+      "shape": [
+        257,
+        515
+      ],
+      "targets": [
+        "aten.abs.default",
+        "aten.sum.dim_IntList",
+        "aten.neg.default"
+      ],
+      "transient_bytes": 530448
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 4.306474687546298,
+          "coverage": "analytical_fallback",
+          "evaluations": 24,
+          "kernels": [
+            {
+              "grid": [
+                257,
+                1,
+                1
+              ],
+              "threads": 256
+            }
+          ],
+          "plan_sha256": "f632961fa3b91abb65da17ff8d6df607c4a2738e82332f7afc49d04c1f8afca9",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.7544975764881814,
+          "coverage": "analytical_fallback",
+          "evaluations": 24,
+          "kernels": [
+            {
+              "grid": [
+                257,
+                1,
+                1
+              ],
+              "threads": 256
+            }
+          ],
+          "plan_sha256": "edf1c15c08fc25ad753b77a6c895d8dfbbf0a3cac5197fde1cf22140dcfe7dad",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 529420,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.9255020008079535,
+          "coverage": "analytical_fallback",
+          "evaluations": 40,
+          "kernels": [
+            {
+              "grid": [
+                257,
+                1,
+                1
+              ],
+              "threads": 256
+            }
+          ],
+          "plan_sha256": "10031c9e9b5f24b920ff6b274cbf55cde82fc21e6eb2a42840c2c133d62f9aa8",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 529420,
+          "witness": "unwitnessed"
+        }
+      ],
+      "eager_us": 11.986474264842432,
+      "graph_coverage": "scoped_interpolated_near_empty_approximate_body_match",
+      "graph_us": 21.521024521599166,
+      "kernel_us": [
+        1.1064747675462976,
+        0.5544976564881812,
+        0.7255020808079534
+      ],
+      "limitations": [
+        "Graph replay residual was calibrated against a fused physical-DAG reference; physical-body duration differs from the calibrated node body regime."
+      ],
+      "placement": "before",
+      "pure_us": 2.386474504842432,
+      "shape": [
+        257,
+        515
+      ],
+      "targets": [
+        "aten.abs.default",
+        "aten.neg.default",
+        "aten.sum.dim_IntList"
+      ],
+      "transient_bytes": 1058840
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 13.108999934894838,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                768,
+                3,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "76f496656302a34d9319bedb2d8a5efce82ef29a6e521c16417f1496e220bd42",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 6.442132183542669,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                192,
+                1,
+                1
+              ],
+              "threads": 512
+            }
+          ],
+          "plan_sha256": "fe41afb91593df8f4e8358bfce49a196d0d804f038ef7ef04943bf21f5c38f22",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 4657080,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.24400002,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                6,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "ecf7e24e1492abf4b7ef9e4643d3e7ef5e0fafaf9a0d5dfa2898a05a88498333",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 3072,
+          "witness": "unwitnessed"
+        }
+      ],
+      "eager_us": 22.79513213843751,
+      "graph_coverage": "scoped_interpolated_work_bearing",
+      "graph_us": 29.32568181023174,
+      "kernel_us": [
+        9.909000014894838,
+        3.242132263542669,
+        0.04400009999999975
+      ],
+      "limitations": [],
+      "placement": "after",
+      "pure_us": 13.195132378437506,
+      "shape": [
+        768,
+        1536
+      ],
+      "targets": [
+        "aten.abs.default",
+        "aten.sum.dim_IntList",
+        "aten.neg.default"
+      ],
+      "transient_bytes": 4721664
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 13.108999934894838,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                768,
+                3,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "76f496656302a34d9319bedb2d8a5efce82ef29a6e521c16417f1496e220bd42",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 8.567964649619434,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                768,
+                3,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "8f4b7b3909e01c27815e208d9545127d1b2ed8b8c92a16c991fe890d1cd59387",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 4352487,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 6.442132183542669,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                192,
+                1,
+                1
+              ],
+              "threads": 512
+            }
+          ],
+          "plan_sha256": "ee81c6a4b29a6b7d780bfc647c789f8f96c986f0ad7a5286b047c8fd59885f40",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 4657080,
+          "witness": "unwitnessed"
+        }
+      ],
+      "eager_us": 28.11909676805694,
+      "graph_coverage": "scoped_interpolated_work_bearing",
+      "graph_us": 34.649646439851175,
+      "kernel_us": [
+        9.909000014894838,
+        5.367964729619434,
+        3.242132263542669
+      ],
+      "limitations": [],
+      "placement": "before",
+      "pure_us": 18.519097008056942,
+      "shape": [
+        768,
+        1536
+      ],
+      "targets": [
+        "aten.abs.default",
+        "aten.neg.default",
+        "aten.sum.dim_IntList"
+      ],
+      "transient_bytes": 9437184
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 29.42564526043539,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                1152,
+                24,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "fa08439cb60c34fd1de6071070a2b2171fc722cb12f0f847488c7b5266329a55",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 14.99343993487503,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                288,
+                1,
+                1
+              ],
+              "threads": 512
+            }
+          ],
+          "plan_sha256": "60cfb9a59150c4380339192c2fe5c4d377bf867665992d1bbdd078e02eb41756",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 3.224800014,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                9,
+                1,
+                1
+              ],
+              "threads": 128
+            }
+          ],
+          "plan_sha256": "db43c31cfd53c3869723eb1d1feadbebe016cf12c050d9814865bf279478194a",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 4608,
+          "witness": "unwitnessed"
+        }
+      ],
+      "eager_us": 47.643885209310426,
+      "graph_coverage": "scoped_interpolated_work_bearing",
+      "graph_us": 54.174434881104645,
+      "kernel_us": [
+        26.22564534043539,
+        11.793440014875028,
+        0.024800093999999717
+      ],
+      "limitations": [
+        "1:v1:unknown_resident_locations"
+      ],
+      "placement": "after",
+      "pure_us": 38.043885449310416,
+      "shape": [
+        1152,
+        3072
+      ],
+      "targets": [
+        "aten.abs.default",
+        "aten.sum.dim_IntList",
+        "aten.neg.default"
+      ],
+      "transient_bytes": 14160384
+    },
+    {
+      "calls": [
+        {
+          "chained_us": 29.42564526043539,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                1152,
+                24,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "fa08439cb60c34fd1de6071070a2b2171fc722cb12f0f847488c7b5266329a55",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 29.42564526043539,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                1152,
+                24,
+                1
+              ],
+              "threads": 64
+            }
+          ],
+          "plan_sha256": "a43539deadba8c5cac94c703eb359920c2937a6401bffec924ddfdb2b77f5262",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        },
+        {
+          "chained_us": 14.99343993487503,
+          "coverage": "analytical_fallback",
+          "evaluations": 27,
+          "kernels": [
+            {
+              "grid": [
+                288,
+                1,
+                1
+              ],
+              "threads": 512
+            }
+          ],
+          "plan_sha256": "8f72470aaa066ac1ee90163e3279fb53be99e2a88130797209dda871e5ff6d51",
+          "search": "exhaustive_declared_space",
+          "warm_bytes_applied": 0,
+          "witness": "unwitnessed"
+        }
+      ],
+      "eager_us": 73.84473045574582,
+      "graph_coverage": "scoped_interpolated_work_bearing",
+      "graph_us": 80.37528012754004,
+      "kernel_us": [
+        26.22564534043539,
+        26.22564534043539,
+        11.793440014875028
+      ],
+      "limitations": [
+        "1:v1:unknown_resident_locations",
+        "2:v2:unknown_resident_locations"
+      ],
+      "placement": "before",
+      "pure_us": 64.2447306957458,
+      "shape": [
+        1152,
+        3072
+      ],
+      "targets": [
+        "aten.abs.default",
+        "aten.neg.default",
+        "aten.sum.dim_IntList"
+      ],
+      "transient_bytes": 28311552
+    }
+  ],
+  "design": {
+    "batch": 64,
+    "cache": "cold_input_adjacent_outputs",
+    "eager_estimator": "sum_of_chained_device_times",
+    "graph_estimator": "single_capture",
+    "iterations_per_call": 1,
+    "numerics": "fp32_exact_integer_inputs",
+    "order": "alternate eager and graph first within each case",
+    "placements": [
+      "after",
+      "before"
+    ],
+    "rounds": 12,
+    "scope": "per-call device event time, repeated resident input, no host transfer",
+    "score": "per-case median device event us, absolute percentage error vs measured, direction of mode and placement differences, kernel launch geometry multiset",
+    "seed": 45791,
+    "selection": "local_stream_amortized",
+    "shapes": [
+      [
+        257,
+        515
+      ],
+      [
+        768,
+        1536
+      ],
+      [
+        1152,
+        3072
+      ]
+    ],
+    "warmup": 12
+  },
+  "forecast_script_sha256": "9895f764346a34085cf1d3602b658449ee9abf419d21c249310ef5dc06b76e75",
+  "profile": "metax_c550_v1_3",
+  "profile_sha256": "1aba9a0a63e64b5896d2f1bea89e3c8cbc1b0f95368ec325d7c4320780d923f0",
+  "python": "3.10.10",
+  "source_sha256": "d7159fac1bfffa643b77c6c0bdf6f9ac597e2d259aa10b21454f4993ce024ebd",
+  "torch": "2.10.0+metax3.8.0.7"
+}
