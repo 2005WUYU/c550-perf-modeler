@@ -1,0 +1,78 @@
+"""Local algebraic transforms, hardware-parameterized lowering, and independent legality verification."""
+
+from gpu_perf_sim.strategy.legality import (
+    DISTRIBUTED_UNSUPPORTED_MSG,
+    LegalityCertificate,
+    compute_peak_workspace_bytes,
+    verify_plan_legality,
+)
+from gpu_perf_sim.strategy.lowering import (
+    GRAMMAR_VERSION,
+    EnumerationCertificate,
+    ExtractedHardwareCapabilities,
+    LoweredCandidate,
+    LoweringResult,
+    MatrixModeCapability,
+    canonical_plan_signature,
+    extract_hardware_capabilities,
+    extract_rewrite_sites,
+    lower_workload_to_plans,
+    workload_to_operator_spec,
+)
+from gpu_perf_sim.strategy.transforms import (
+    ASSOCIATIVE_COMBINE_OPS,
+    VALID_SITE_KINDS,
+    AlgebraicCertificate,
+    LocalFacts,
+    LocalRuleFn,
+    LocalVerifierFn,
+    Rewrite,
+    RewriteSite,
+    SiteId,
+    SiteIdentifier,
+    SiteKind,
+    ValuePort,
+    discover_local_rewrites,
+    make_identity_rewrite,
+    register_local_rule,
+    registered_local_rule_ids,
+    verify_rewrite_certificate,
+)
+
+__all__ = [
+    # transforms
+    "SiteId",
+    "SiteIdentifier",
+    "SiteKind",
+    "VALID_SITE_KINDS",
+    "ASSOCIATIVE_COMBINE_OPS",
+    "ValuePort",
+    "LocalFacts",
+    "RewriteSite",
+    "AlgebraicCertificate",
+    "Rewrite",
+    "LocalRuleFn",
+    "LocalVerifierFn",
+    "make_identity_rewrite",
+    "register_local_rule",
+    "registered_local_rule_ids",
+    "verify_rewrite_certificate",
+    "discover_local_rewrites",
+    # legality
+    "DISTRIBUTED_UNSUPPORTED_MSG",
+    "LegalityCertificate",
+    "compute_peak_workspace_bytes",
+    "verify_plan_legality",
+    # lowering
+    "GRAMMAR_VERSION",
+    "MatrixModeCapability",
+    "ExtractedHardwareCapabilities",
+    "EnumerationCertificate",
+    "LoweredCandidate",
+    "LoweringResult",
+    "extract_hardware_capabilities",
+    "workload_to_operator_spec",
+    "extract_rewrite_sites",
+    "canonical_plan_signature",
+    "lower_workload_to_plans",
+]

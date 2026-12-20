@@ -1,0 +1,14 @@
+tests/test_architecture_boundaries.py
+tests/test_gate2_purity.py
+tests/test_spec_and_analysis.py
+tests/test_async_transfer_alignment.py
+tests/test_matrix_register_pressure.py
+tests/test_phase_read_accounting.py
+tests/test_realization_retention.py
+tests/test_retention_sector_accounting.py
+tests/test_direct_wave_counts.py
+tests/test_r3_miss_pricing.py
+tests/test_wave_projection.py
+tests/test_plan_check_traffic.py
+tests/test_plan_check_fold.py
+tests/test_plan_check_matrix.py

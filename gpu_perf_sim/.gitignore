@@ -1,0 +1,14 @@
+# The offline profile snapshots are tracked separately from the local probe archives.
+/profiles/metax/
+/validation/fixtures/
+/validation/regression/
+/validation/plan_check/round[0-9]*/
+/validation/plan_check/retention/
+/validation/plan_check/register_experiment/*
+!/validation/plan_check/register_experiment/design.json
+!/validation/plan_check/register_experiment/comparison.json
+/validation/pilots/*.json
+/validation/pilots/*.s
+/validation/witnesses/**/*.json
+/validation/witnesses/**/*.jsonl
+/validation/witnesses/**/*.npz

@@ -1,0 +1,4 @@
+mechanism,pred_chained_us,rotate_all_us,reuse_us,ldg_before,ldg_after,mt_regs,max_active_ctas_per_cu,status,plan_id
+retain,34.23858246040907,30.50399944186215,30.519999563694,16,0,29,8,numeric_pass,plan_0023
+shared,32.40989832769025,41.335999965667696,41.17600060999395,16,0,34,3,numeric_pass,plan_0045
+reload,40.803713618945885,45.64000107347965,45.7439981400967,16,16,36,8,numeric_pass,plan_0072

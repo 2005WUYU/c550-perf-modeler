@@ -1,0 +1,273 @@
+{
+  "metric": "absolute lane MT word error relative to binary",
+  "policy": "Only identical-source exact strategy matches. Report every fixed request. One linked binary per pair. No device execution.",
+  "profile_sha256": "a8e567d1b9bb55ed7e94702fb5358bc91aca278dffa667901455495694e92aa6",
+  "script_sha256": "dddee2ebea5f422ddb0da87af4bfc46ffb15b0a9290383952cfc11a0b77c8ab7",
+  "targets": [
+    {
+      "args": {
+        "k": 320,
+        "m": 64,
+        "n": 384,
+        "nt": true
+      },
+      "id": "check_00",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": null,
+        "staging_scope": "direct_register",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 128,
+        "tile_k": 32,
+        "tile_m": 64,
+        "tile_n": 128
+      }
+    },
+    {
+      "args": {
+        "k": 320,
+        "m": 64,
+        "n": 384,
+        "nt": true
+      },
+      "id": "check_01",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": "sync_global_to_shared",
+        "staging_scope": "stage_both",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 128,
+        "tile_k": 32,
+        "tile_m": 64,
+        "tile_n": 128
+      }
+    },
+    {
+      "args": {
+        "k": 320,
+        "m": 64,
+        "n": 384,
+        "nt": true
+      },
+      "id": "check_02",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": null,
+        "staging_scope": "direct_register",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 256,
+        "tile_k": 64,
+        "tile_m": 64,
+        "tile_n": 128
+      }
+    },
+    {
+      "args": {
+        "k": 320,
+        "m": 64,
+        "n": 384,
+        "nt": true
+      },
+      "id": "check_03",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": "sync_global_to_shared",
+        "staging_scope": "stage_both",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 256,
+        "tile_k": 64,
+        "tile_m": 64,
+        "tile_n": 128
+      }
+    },
+    {
+      "args": {
+        "k": 192,
+        "m": 640,
+        "n": 64,
+        "nt": false
+      },
+      "id": "check_04",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": null,
+        "staging_scope": "direct_register",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 256,
+        "tile_k": 16,
+        "tile_m": 128,
+        "tile_n": 64
+      }
+    },
+    {
+      "args": {
+        "k": 192,
+        "m": 640,
+        "n": 64,
+        "nt": false
+      },
+      "id": "check_05",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": "sync_global_to_shared",
+        "staging_scope": "stage_both",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 256,
+        "tile_k": 16,
+        "tile_m": 128,
+        "tile_n": 64
+      }
+    },
+    {
+      "args": {
+        "k": 192,
+        "m": 640,
+        "n": 64,
+        "nt": false
+      },
+      "id": "check_06",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": null,
+        "staging_scope": "direct_register",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 128,
+        "tile_k": 32,
+        "tile_m": 128,
+        "tile_n": 64
+      }
+    },
+    {
+      "args": {
+        "k": 192,
+        "m": 640,
+        "n": 64,
+        "nt": false
+      },
+      "id": "check_07",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": "sync_global_to_shared",
+        "staging_scope": "stage_both",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 128,
+        "tile_k": 32,
+        "tile_m": 128,
+        "tile_n": 64
+      }
+    },
+    {
+      "args": {
+        "k": 173,
+        "m": 389,
+        "n": 267,
+        "nt": true
+      },
+      "id": "check_08",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": null,
+        "staging_scope": "direct_register",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 256,
+        "tile_k": 32,
+        "tile_m": 128,
+        "tile_n": 128
+      }
+    },
+    {
+      "args": {
+        "k": 173,
+        "m": 389,
+        "n": 267,
+        "nt": true
+      },
+      "id": "check_09",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": "sync_global_to_shared",
+        "staging_scope": "stage_both",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 256,
+        "tile_k": 32,
+        "tile_m": 128,
+        "tile_n": 128
+      }
+    },
+    {
+      "args": {
+        "k": 173,
+        "m": 389,
+        "n": 267,
+        "nt": true
+      },
+      "id": "check_10",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": null,
+        "staging_scope": "direct_register",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 512,
+        "tile_k": 64,
+        "tile_m": 256,
+        "tile_n": 128
+      }
+    },
+    {
+      "args": {
+        "k": 173,
+        "m": 389,
+        "n": 267,
+        "nt": true
+      },
+      "id": "check_11",
+      "key": {
+        "residency_limit": null,
+        "split_k": 1,
+        "staging_depth": 1,
+        "staging_mode": "sync_global_to_shared",
+        "staging_scope": "stage_both",
+        "swizzle_group": 1,
+        "swizzle_order": "lexicographic",
+        "threads": 512,
+        "tile_k": 64,
+        "tile_m": 256,
+        "tile_n": 128
+      }
+    }
+  ],
+  "timestamp": "2026-12-20T04:01:40.007965+00:00"
+}

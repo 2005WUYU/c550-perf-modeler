@@ -1,0 +1,10 @@
+{
+  "case": "square_nt",
+  "reference_sha256": "7efbe45efc255eaa49f3e829cf7ce38ec6c48079b72a1fdfe064547b0a84a8f2",
+  "available": true,
+  "original_sha256": "7efbe45efc255eaa49f3e829cf7ce38ec6c48079b72a1fdfe064547b0a84a8f2",
+  "identical": true,
+  "coverage_equal": true,
+  "plans_equal": true,
+  "complete_records_equal": true
+}
