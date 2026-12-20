@@ -103,6 +103,13 @@ def _geometry(plan: ProgramPlan, rows: int, width: int) -> _Geometry:
                         or read.cta_contiguous_span_bytes != lanes * read.vector_bytes_per_lane * packets):
         raise ValueError("Insufficient evidence of contiguous packet geometry")
     geo = _Geometry(grid.threads_per_cta, tile, wave, vec, loop.iterations, packets)
+    if read.load_packets_per_lane is not None:
+        if (read.load_packets_per_lane != packets or read.independent_load_groups not in (1, packets)
+                or width % vec or kernel.live_values.fragment_words < read.independent_load_groups * vec
+                or not any(e.kind == "memory_wait" and e.src_id == read.access_id
+                           and e.dst_id in {i.group_id for i in loop.instructions}
+                           and not e.iter_distance for e in loop.edges)):
+            raise ValueError("Unrealizable input packet issue schedule")
     step = lanes * vec * packets
     if geo.iterations != (width + step - 1) // step or ep.iterations != 1:
         raise ValueError("Loop iteration count does not match per-lane input width")
@@ -141,9 +148,17 @@ def _geometry(plan: ProgramPlan, rows: int, width: int) -> _Geometry:
             or ep.barriers_per_iter != int(cross) or loop.barriers_per_iter or loop.shuffle_instruction_count
             or not any(g.resource_hint == "combine:sum" and g.op_class == "add" and g.dtype == "fp32"
                        and g.count_per_wave == depth for g in ep.instructions)
-            or any(g.op_class not in {"add", "shared_load"} for g in ep.instructions)
+            or any(g.op_class not in {"add", "shared_load", "shared_store"} for g in ep.instructions)
             or any(g.op_class == "shared_load" for g in ep.instructions) != cross):
         raise ValueError("Unsupported shuffle tree, barrier or combine operation")
+    if any(g.op_class == "shared_store" for g in ep.instructions) or (cross and loop.edges):
+        # Old archived plans lack both the dependency edges and the explicit
+        # merge. Keep them replayable, but flag the omitted work below.
+        if not cross or [(i.op_class, i.count_per_wave, i.active_waves_per_cta) for i in ep.instructions] != [
+            ("add", depth, None), ("shared_store", 1, None), ("shared_load", geo.waves_per_row, 1),
+            ("add", geo.waves_per_row - 1, 1),
+        ]:
+            raise ValueError("Incomplete shared partial merge")
     if (kernel.live_values.shared_dynamic_bytes
             or kernel.live_values.shared_static_bytes != (4 * geo.threads // wave if cross else 0)):
         raise ValueError("Shared partial storage does not match the wave geometry")
@@ -182,7 +197,8 @@ def emit_fold(plan: ProgramPlan, *, rows: int, width: int) -> tuple[str, dict]:
     out = kernel.epilogue_phases[0].memory_accesses[0]
     cross = g.waves_per_row > 1
     differences: list[str] = []
-    if cross:
+    read = kernel.loop_phases[0].memory_accesses[0]
+    if cross and not any(i.op_class == "shared_store" for i in kernel.epilogue_phases[0].instructions):
         differences.append("The shared merge needs one partial store per wave and final scalar adds. "
                            "The plan only explicitly counts shared loads and a barrier.")
     if out.vector_bytes_per_lane != 4:
@@ -215,6 +231,28 @@ def emit_fold(plan: ProgramPlan, *, rows: int, width: int) -> tuple[str, dict]:
             + "".join("    " + line for line in packet_body.splitlines(keepends=True))
             + "            }\n"
         )
+    main_steps = g.iterations
+    tail = ""
+    if read.load_packets_per_lane is not None and read.independent_load_groups > 1:
+        # Keep predicates outside the full steps. A branch between consecutive
+        # loads can force an early wait even if the source reuses no registers.
+        if width % (g.threads // g.tile_rows * g.packets * g.vector):
+            main_steps -= 1
+            tail = f"        {{\n            constexpr int k = {main_steps};\n" + packet_body + "        }\n"
+        packet_body = f"""            using Pack = float __attribute__((ext_vector_type(Vec)));
+            Pack values[{g.packets}];
+            #pragma unroll
+            for (int packet = 0; packet < {g.packets}; ++packet) {{
+                int col = ((k * {g.packets} + packet) * ThreadsPerRow + tid % ThreadsPerRow) * Vec;
+                values[packet] = *reinterpret_cast<const Pack*>(x + size_t(row) * Width + col);
+            }}
+            __builtin_mxc_arrive(64);
+            #pragma unroll
+            for (int packet = 0; packet < {g.packets}; ++packet) {{
+                #pragma unroll
+                for (int v = 0; v < Vec; ++v) acc += fabsf(values[packet][v]);
+            }}
+"""
     source = f"""
 #include <mc_runtime.h>
 #include <math.h>
@@ -233,9 +271,9 @@ void plan_kernel(const void* A, const void* B, void* Out) {{
     float acc = 0.0f;
     if (row < Rows) {{
         #pragma unroll 1
-        for (int k = 0; k < {g.iterations}; ++k) {{
+        for (int k = 0; k < {main_steps}; ++k) {{
 {packet_body}        }}
-    }}
+{tail}    }}
     #pragma unroll
     for (int d = Wave / 2; d > 0; d /= 2)
         acc += __shfl_down_sync(0xffffffffffffffffULL, acc, d, Wave);
@@ -260,6 +298,8 @@ void plan_kernel(const void* A, const void* B, void* Out) {{
         "rows_per_cta": g.tile_rows, "threads": g.threads, "waves_per_row": g.waves_per_row,
         "input_vector_bytes": 4 * g.vector, "iterations": g.iterations,
         **({"packets_per_lane_step": g.packets} if g.packets > 1 else {}),
+        **({"load_issue_width": read.independent_load_groups, "complete_steps": main_steps}
+           if read.load_packets_per_lane is not None else {}),
         "shared_bytes": 0, "static_shared_bytes": kernel.live_values.shared_static_bytes,
         "differences": differences,
         "unverified": [

@@ -964,6 +964,9 @@ class MemoryAccess:
     address_dependency_kind: str = "independent"
     lane_local_pattern: Optional[str] = None
     access_relation: Optional[AccessRelation] = None
+    # Explicit packet schedule for a direct, contiguous lane read. The group
+    # count is then intra-iteration issue width, not lookahead across iterations.
+    load_packets_per_lane: Optional[int] = None
 
     def __post_init__(self) -> None:
         if not self.access_id or not isinstance(self.access_id, str):
@@ -1012,6 +1015,14 @@ class MemoryAccess:
                 f"MemoryAccess.access_role must be in {VALID_ACCESS_ROLES}, got {self.access_role!r}"
             )
         _check_pos_int(self.independent_load_groups, "MemoryAccess.independent_load_groups")
+        if self.load_packets_per_lane is not None:
+            _check_pos_int(self.load_packets_per_lane, "MemoryAccess.load_packets_per_lane")
+            if (self.independent_load_groups > self.load_packets_per_lane
+                    or self.direction != "read" or self.is_indirect
+                    or self.address_dependency_kind != "independent"
+                    or self.lane_address_pattern != "contiguous"
+                    or self.issued_byte_scope != "per_cta_per_iteration"):
+                raise ValueError("invalid direct packet schedule")
         if not isinstance(self.dependency_group, str):
             raise TypeError("MemoryAccess.dependency_group must be str")
         if not self.cache_policy or not isinstance(self.cache_policy, str):
@@ -1062,6 +1073,8 @@ class MemoryAccess:
             "buffer_id": self.buffer_id,
             "access_role": self.access_role,
             "independent_load_groups": self.independent_load_groups,
+            **({"load_packets_per_lane": self.load_packets_per_lane}
+               if self.load_packets_per_lane is not None else {}),
             "dependency_group": self.dependency_group,
             "cache_policy": self.cache_policy,
             "is_indirect": self.is_indirect,
@@ -1097,6 +1110,7 @@ class MemoryAccess:
             buffer_id=str(data.get("buffer_id", "")),
             access_role=str(data.get("access_role", "payload")),
             independent_load_groups=int(data.get("independent_load_groups", 1)),
+            load_packets_per_lane=data.get("load_packets_per_lane"),
             dependency_group=str(data.get("dependency_group", "")),
             cache_policy=str(data.get("cache_policy", "default")),
             is_indirect=bool(data.get("is_indirect", False)),

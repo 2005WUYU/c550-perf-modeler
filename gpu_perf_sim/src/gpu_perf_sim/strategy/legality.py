@@ -1442,6 +1442,53 @@ def _verify_post_reduction_uses(
                             if a.direction in {"write", "rmw"} and _traversal_bytes(ph, a))
 
 
+def _verify_issue_and_merge(
+    kp: KernelPlan, wave_width: int, violations: List[str],
+) -> None:
+    """Check data dependencies and live storage against physical packet and tree geometry."""
+    threads = kp.grid.threads_per_cta
+    waves = _ceil_div(threads, wave_width)
+    tm = kp.grid.task_mapping
+    for ph in kp.all_phases:
+        prefix = f"{kp.kernel_id}/{ph.phase_id}"
+        wait_sources = {
+            e.src_id for e in ph.edges if e.kind == "memory_wait" and e.iter_distance == 0
+            and any(e.dst_id == g.group_id and g.count_per_wave > 0 for g in ph.instructions)
+        }
+        live = 0
+        for a in ph.memory_accesses:
+            if a.load_packets_per_lane is None:
+                continue
+            if (a.access_id not in wait_sources or a.active_lanes_per_wave != wave_width
+                    or a.issued_bytes_per_cta != threads * a.vector_bytes_per_lane * a.load_packets_per_lane):
+                violations.append(f"{prefix} incomplete packet coverage or missing consumer wait")
+            live += _ceil_div(a.vector_bytes_per_lane, 4) * a.independent_load_groups
+        if live > kp.live_values.fragment_words - kp.live_values.retained_fragment_words:
+            violations.append(f"{prefix} insufficient live registers for outstanding load packets")
+
+        if not ph.shuffle_instruction_count or tm is None:
+            continue
+        # A CTA with several producers per output must carry every partial
+        # through shared storage before the writer wave can combine them.
+        rows = math.prod(tm.tile_extents)
+        if not rows or waves <= rows or waves % rows:
+            continue
+        parts = waves // rows
+        depth = max(1, wave_width.bit_length() - 1)
+        states = _ceil_div(ph.shuffle_instruction_count, depth)
+        writers = _ceil_div(rows, wave_width)
+        stores = sum(g.count_per_wave for g in ph.instructions
+                     if g.op_class == "shared_store" and g.active_waves_per_cta in (None, waves))
+        loads = sum(g.count_per_wave for g in ph.instructions
+                    if g.op_class == "shared_load" and g.active_waves_per_cta == writers)
+        merges = sum(g.count_per_wave for g in ph.instructions
+                     if (g.resource_hint or "").startswith("combine:") and g.active_waves_per_cta == writers)
+        if (not ph.barriers_per_iter or stores < states or loads < states * parts
+                or merges < states * (parts - 1)
+                or kp.live_values.shared_static_bytes < waves * states * 4):
+            violations.append(f"{prefix} incomplete cross-wave partial merge")
+
+
 def verify_plan_legality(
     analyzed: AnalyzedWorkload,
     plan: ProgramPlan,
@@ -2277,6 +2324,7 @@ def verify_plan_legality(
     )
 
     for kp in plan.kernels:
+        _verify_issue_and_merge(kp, wave_width, violations)
         if kp.live_values.retained_fragment_words > kp.live_values.fragment_words:
             violations.append(f"Kernel {kp.kernel_id!r} retained words exceed fragment capacity")
         if kp.grid.threads_per_cta > max_threads_per_block:

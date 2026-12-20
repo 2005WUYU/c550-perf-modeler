@@ -871,7 +871,8 @@ def _resolve_default_max_inflight_iters(
     elif phase.staging_mode is not None or phase.staging_depth > 1:
         cap = max(1, phase.staging_depth)
     elif waited_mem_accesses:
-        max_q = max(max(1, a.independent_load_groups) for a in waited_mem_accesses)
+        max_q = max(1 if a.load_packets_per_lane is not None else a.independent_load_groups
+                    for a in waited_mem_accesses)
         cap = max(1, phase.staging_depth, max_q)
     elif phase.barriers_per_iter > 0:
         cap = max(1, phase.staging_depth)
@@ -1193,6 +1194,11 @@ def schedule_loop_phase(
                 raw_hw,
             )
             eids.extend(m_eids)
+            # An issue group can hide the latency of another packet but cannot
+            # skip the wait separating two batches. The byte ledger already
+            # describes the whole iteration, so only the dependency path scales.
+            if acc.load_packets_per_lane is not None and acc.access_id in explicit_compute_mem_wait_ids:
+                m_lat *= math.ceil(acc.load_packets_per_lane / acc.independent_load_groups)
             nodes_all.append(
                 DAGNode(
                     node_id=acc.access_id,

@@ -12,3 +12,6 @@ tests/test_wave_projection.py
 tests/test_plan_check_traffic.py
 tests/test_plan_check_fold.py
 tests/test_plan_check_matrix.py
+tests/test_fold_overlap.py
+tests/test_issue_and_wave_merge.py
+tests/test_round3_artifacts.py

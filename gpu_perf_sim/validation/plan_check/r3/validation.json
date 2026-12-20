@@ -1,0 +1,253 @@
+{
+  "atom": {
+    "abs_residual": 1.4901161193847656e-08,
+    "mismatches": 267,
+    "negative": 176,
+    "ordered_pairs": 240,
+    "pci": "0000:5a:00.0",
+    "positive": 64,
+    "rows": 285
+  },
+  "cases": {
+    "reduce": {
+      "forecast_sha256": "49739ee8f93f5a1cd268ba6c4105b55eba88211dd50fb55cfb1e86128c9a0548",
+      "primary": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": 51.51688428623735,
+          "fastest_slot": "2",
+          "fastest_us": 13.97600024938585,
+          "library_us": null,
+          "pick_us": 21.176000125706203
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": 50.14197414013011,
+          "fastest_slot": "2",
+          "fastest_us": 14.08799970522525,
+          "library_us": null,
+          "pick_us": 21.1520008742809
+        }
+      },
+      "report_sha256": "b7b18873de9fe6b74c216aec6549c9a9d4bc87c073687d7d03cc826e9b4c2a53"
+    },
+    "reduce_tail": {
+      "forecast_sha256": "41396ab84be101d22b4b0c29a80d4be1e81ace2a1a378070963cba2b8b9633fd",
+      "primary": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": 60.5253033588232,
+          "fastest_slot": "2",
+          "fastest_us": 20.71199938654895,
+          "library_us": null,
+          "pick_us": 33.2479998469353
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": 61.27365976109409,
+          "fastest_slot": "2",
+          "fastest_us": 20.6577777862549,
+          "library_us": null,
+          "pick_us": 33.3155542612076
+        }
+      },
+      "report_sha256": "cea2235b89d97c9fa9904c397c879db72a61c88f989c01548fe729d336a22c2e"
+    },
+    "square_nn": {
+      "absolute_diagnostic": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": 38.29532032499758,
+          "fastest_slot": "2",
+          "fastest_us": 2578.59194278717,
+          "library_us": 508.063971996307,
+          "pick_us": 3566.071987152095
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": 38.06377980236893,
+          "fastest_slot": "2",
+          "fastest_us": 2578.1359672546396,
+          "library_us": 508.1599950790405,
+          "pick_us": 3559.4719648361197
+        }
+      },
+      "absolute_sha256": "65c419424a6d33bc6fc89b14da20540c31c7af9b2780f3d9aa78ce3744e63219",
+      "bf16_bit_mismatches": 106704,
+      "bf16_numeric_mismatches": 106702,
+      "capture_sha256": "843d7e891e6d8d68e7526a42d52f6d961c11f4e20079f4ff7dd2467d901f8a0c",
+      "forecast_sha256": "67346a1f0d84daf1c8245f759e97657942e64492ec64c1b32350e62a77689546",
+      "matched_signed_trace_sha256": "bb74549eefd7eb02fe4005fab5353307e70dc258eb1a35a83cc51fd8709570d7",
+      "primary": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": null,
+          "fastest_slot": null,
+          "fastest_us": null,
+          "library_us": null,
+          "pick_us": null
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": null,
+          "fastest_slot": null,
+          "fastest_us": null,
+          "library_us": null,
+          "pick_us": null
+        }
+      },
+      "report_sha256": "5cb62e0c764f4630d35f938652365baeffad4620bf5ed4bb1679947396bccd68"
+    },
+    "square_nt": {
+      "absolute_diagnostic": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": 0.0,
+          "fastest_slot": "0",
+          "fastest_us": 1539.88802433014,
+          "library_us": 612.85600066185,
+          "pick_us": 1539.88802433014
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": 0.0,
+          "fastest_slot": "0",
+          "fastest_us": 1542.38402843475,
+          "library_us": 612.919986248016,
+          "pick_us": 1542.38402843475
+        }
+      },
+      "absolute_sha256": "34f475d254d45984e305dab1689bf0da4a52baf22c2a231bb340e848bc4712ff",
+      "bf16_bit_mismatches": 106704,
+      "bf16_numeric_mismatches": 106702,
+      "capture_sha256": "84f016b8be023d40fb878d6deed72002bfdfeaed24d57cf5598536a5d1abb437",
+      "forecast_sha256": "8e71c97811ffd25079da7d022feb4c80f9bc283136eaa6827e30ed9590dbb5de",
+      "matched_signed_trace_sha256": "bb74549eefd7eb02fe4005fab5353307e70dc258eb1a35a83cc51fd8709570d7",
+      "primary": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": null,
+          "fastest_slot": null,
+          "fastest_us": null,
+          "library_us": null,
+          "pick_us": null
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": null,
+          "fastest_slot": null,
+          "fastest_us": null,
+          "library_us": null,
+          "pick_us": null
+        }
+      },
+      "report_sha256": "2e614daab68b3bbdf501dce3c36537c5b420420703e2af81e024bd6ec70af777"
+    },
+    "tail_nn": {
+      "absolute_diagnostic": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": 52.17501021236195,
+          "fastest_slot": "2",
+          "fastest_us": 252.320006489754,
+          "library_us": 49.7919991612434,
+          "pick_us": 383.9679956436155
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": 49.83928614925603,
+          "fastest_slot": "2",
+          "fastest_us": 258.8373290167915,
+          "library_us": 50.87999999523165,
+          "pick_us": 387.8400060865615
+        }
+      },
+      "absolute_sha256": "4dcd0b6ed13811165d37a556d2f270a8a9ff5cbe21de55397c4944a172b3a653",
+      "bf16_bit_mismatches": 8631,
+      "bf16_numeric_mismatches": 8631,
+      "capture_sha256": "7425f996f32a7f6133739d3b704d7c19a4e106bb7cace20451e20d7825c2c0ae",
+      "forecast_sha256": "6fea0ee96eafd356e8b0e412d3cb9e66723d46ecc009e5448701ff47d76df0ab",
+      "matched_signed_trace_sha256": "f9d91c2666ef5a8612e9c6bef3e94e48b9cd47d4c2f1650220dcbff6d35d97ee",
+      "primary": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": null,
+          "fastest_slot": null,
+          "fastest_us": null,
+          "library_us": null,
+          "pick_us": null
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": null,
+          "fastest_slot": null,
+          "fastest_us": null,
+          "library_us": null,
+          "pick_us": null
+        }
+      },
+      "report_sha256": "45aab3f7f9148909a16f89abfe8b52aeebe2ff16be07cdd9850f986abdac97af"
+    },
+    "tail_nt": {
+      "absolute_diagnostic": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": 40.3169898711623,
+          "fastest_slot": "2",
+          "fastest_us": 235.215999186039,
+          "library_us": 44.76800002157685,
+          "pick_us": 330.0480097532275
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": 43.31476998848321,
+          "fastest_slot": "2",
+          "fastest_us": 239.971545007494,
+          "library_us": 46.25066783693105,
+          "pick_us": 343.9146677652995
+        }
+      },
+      "absolute_sha256": "79597cf6fa5fcad984b4eb62612609ff68e6631b0d2ab997766268858d231e29",
+      "bf16_bit_mismatches": 8631,
+      "bf16_numeric_mismatches": 8631,
+      "capture_sha256": "596fc8993d5ef6fb9019b972e5d24eb6f65e8308bb9e1d8e8c3cec5e475e32fc",
+      "forecast_sha256": "3fe7f07901e6f381f0a0a850033cb4f2c07ba070fdee1eab781657da6f498c01",
+      "matched_signed_trace_sha256": "f9d91c2666ef5a8612e9c6bef3e94e48b9cd47d4c2f1650220dcbff6d35d97ee",
+      "primary": {
+        "pci": "0000:34:00.0",
+        "reuse": {
+          "diagnostic_regret_pct": null,
+          "fastest_slot": null,
+          "fastest_us": null,
+          "library_us": null,
+          "pick_us": null
+        },
+        "rotate_all": {
+          "diagnostic_regret_pct": null,
+          "fastest_slot": null,
+          "fastest_us": null,
+          "library_us": null,
+          "pick_us": null
+        }
+      },
+      "report_sha256": "f352f1a7d0ba8bbf5d80f63f7d4b2f48f23972c93ffb4461864fdc338c64f52f"
+    }
+  },
+  "counts": {
+    "absolute_diagnostic": {
+      "library": {
+        "passed": 4,
+        "total": 4
+      },
+      "native": {
+        "passed": 12,
+        "total": 12
+      }
+    },
+    "primary": {
+      "library": {
+        "passed": 0,
+        "total": 4
+      },
+      "native": {
+        "passed": 6,
+        "total": 18
+      }
+    }
+  },
+  "direct_fp32_trace_matches": 4,
+  "direct_native_bf16_matches": 12,
+  "scope": "SHA comparisons of recorded outputs. Timed ranks are diagnostic only. Recombined sign products are a separate computation.",
+  "verified_padded_sign_products": 8
+}

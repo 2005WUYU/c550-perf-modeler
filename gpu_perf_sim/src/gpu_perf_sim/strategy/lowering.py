@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import functools
 import hashlib
 import itertools
@@ -5821,12 +5821,12 @@ def _cooperative_live_values(
     """Peak live words for a lane assigned to one row of a cooperative fold.
 
     Each lane owns one accumulator per state, even for a multi-row block.
-    The fold consumes one vector packet at a time. The tree can reuse dead
+    Packets issued together remain live until the wait. The tree can reuse dead
     input registers for a shuffle or a partial sum. Values kept across the
     barrier cannot be reused until the final traversal.
     """
     def packet_words(accesses: Sequence[MemoryAccess]) -> int:
-        return sum(_ceil_div(a.vector_bytes_per_lane, 4) for a in accesses
+        return sum(_ceil_div(a.vector_bytes_per_lane, 4) * a.independent_load_groups for a in accesses
                    if a.direction in ("read", "shared_read"))
 
     acc = _ceil_div(dtype.bits, 32)
@@ -5845,6 +5845,55 @@ def _cooperative_live_values(
         shared_dynamic_bytes=shared_dynamic,
         working_dtype=dtype.value,
     )
+
+
+def _packet_schedules(
+    reads: Sequence[MemoryAccess], threads: int, wave: int,
+) -> Iterator[Tuple[MemoryAccess, ...]]:
+    """Choose per-packet waits or issue the full contiguous step before consuming it.
+
+    Multiple streams and irregular projections need a separate dependence proof.
+    For them keep the original access geometry and no extra concurrency claim.
+    """
+    if len(reads) == 1:
+        a = reads[0]
+        packets, remainder = divmod(a.issued_bytes_per_cta, threads * a.vector_bytes_per_lane)
+        if (packets > 1 and not remainder and a.active_lanes_per_wave == wave
+                and a.direction == "read" and a.lane_address_pattern == "contiguous"
+                and not a.is_indirect and a.address_dependency_kind == "independent"
+                and a.access_relation is not None and len(a.access_relation.index_sites) == 1
+                and a.access_relation.movement_contract == "direct_register"
+                and a.access_relation.cta_distinct_elements is not None
+                and a.issued_bytes_per_cta == a.access_relation.cta_distinct_elements * a.element_bytes):
+            for q in (1, packets):
+                yield (replace(a, load_packets_per_lane=packets, independent_load_groups=q),)
+            return
+    yield tuple(reads)
+
+
+def _finish_wave_tree(
+    groups: Sequence[InstructionGroup], waves: int, rows: int, wave_width: int,
+) -> List[InstructionGroup]:
+    """One partial store per producer wave, then a scalar merge in the writer wave."""
+    out = list(groups)
+    if waves <= rows:
+        return out
+    parts = _ceil_div(waves, rows)
+    writers = _ceil_div(rows, wave_width)
+    for tree in groups:
+        out.append(InstructionGroup(
+            tree.group_id + "_store", "shared_store", 1, dtype=tree.dtype, dependency_depth=1,
+        ))
+    for tree in groups:
+        out.append(InstructionGroup(
+            tree.group_id + "_read", "shared_load", parts, dtype=tree.dtype,
+            dependency_depth=1, active_waves_per_cta=writers,
+        ))
+        out.append(replace(
+            tree, group_id=tree.group_id + "_merge", count_per_wave=parts - 1,
+            dependency_depth=parts - 1, active_waves_per_cta=writers,
+        ))
+    return out
 
 
 def _lower_reduction_region(
@@ -6577,18 +6626,7 @@ def _lower_reduction_region(
                                 dependency_depth=shfl_depth,
                                 hw_caps=hw_caps,
                             )
-                            p2_insts: List[InstructionGroup] = [tree_inst]
-                            if needs_cross_wave_smem:
-                                p2_insts.append(
-                                    InstructionGroup(
-                                        group_id=f"{epi_pid}_smem_reduce",
-                                        op_class="shared_load",
-                                        count_per_wave=1.0,
-                                        unit_kind="lane_step",
-                                        dtype=("fp32" if not acc_dt.is_integer else "int32"),
-                                        dependency_depth=1,
-                                    )
-                                )
+                            p2_insts = _finish_wave_tree([tree_inst], waves_cta, rows_cta, hw_caps.wave_width)
                             if scalar_post_ops:
                                 sc_insts = _synthesize_simt_instructions(
                                     scalar_post_ops,
@@ -6758,6 +6796,17 @@ def _lower_reduction_region(
                         hw_caps=hw_caps,
                         dependency_depth=(1 if all(r.order == "permutable" for r in reductions) else 2),
                     )
+                    # A lane cannot consume the next partial until its inputs
+                    # arrive. No inter-iteration lookahead is allocated here.
+                    if insts:
+                        loop_edges.extend(
+                            DependencyEdge(a.access_id, insts[0].group_id, kind="memory_wait")
+                            for a in loop_mems if a.direction == "read" and a.access_role != "metadata"
+                        )
+                        if iters > 1:
+                            loop_edges.append(DependencyEdge(
+                                insts[0].group_id, insts[0].group_id, iter_distance=1, kind="reduction",
+                            ))
                     loop_phase = LoopPhase(
                         phase_id=loop_pid,
                         iterations=iters,
@@ -6808,18 +6857,7 @@ def _lower_reduction_region(
                                     prod_tensors_s1.append(w_desc.allocation_id)
                                 out_events_s1.append((w_desc.allocation_id, k0_id, epi_pid))
 
-                        epi_insts: List[InstructionGroup] = list(tree_insts)
-                        if needs_cross_wave_smem:
-                            epi_insts.append(
-                                InstructionGroup(
-                                    group_id=f"{epi_pid}_smem_reduce",
-                                    op_class="shared_load",
-                                    count_per_wave=float(len(reductions)),
-                                    unit_kind="lane_step",
-                                    dtype=("fp32" if not acc_dt.is_integer else "int32"),
-                                    dependency_depth=1,
-                                )
-                            )
+                        epi_insts = _finish_wave_tree(tree_insts, waves_cta, rows_cta, hw_caps.wave_width)
                         epi_phase = LoopPhase(
                             phase_id=epi_pid,
                             iterations=1,
@@ -6830,33 +6868,39 @@ def _lower_reduction_region(
                             shuffle_dependency_depth=shfl_depth,
                             shuffle_width=hw_caps.wave_width,
                         )
-                        kp0 = KernelPlan(
-                            kernel_id=k0_id,
-                            role="single",
-                            grid=grid,
-                            live_values=live,
-                            loop_phases=(loop_phase,),
-                            epilogue_phases=(epi_phase,),
-                            produced_tensors=tuple(prod_tensors_s1),
-                        )
-                        obls = _build_region_obligations(region_stmts, analyzed, (kp0,), ())
-                        options.append(
-                            _RegionScheduleOption(
-                                kernels=(kp0,),
-                                internal_temporaries=(),
-                                output_events=tuple(out_events_s1),
-                                local_rewrites=(),
-                                obligations=obls,
-                                strategy_tag="cooperative_reduction",
-                                params={
-                                    "rows_per_cta": rows_cta,
-                                    "threads": threads,
-                                    "vec_bytes": vec_b,
-                                    "split_factor": 1,
-                                    "split_order": "split_inner",
-                                },
+                        for scheduled in _packet_schedules(loop_mems, threads, hw_caps.wave_width):
+                            packet_live = _cooperative_live_values(
+                                acc_dt, len(reductions), scheduled, shared_static=smem_static * len(reductions),
                             )
-                        )
+                            kp0 = KernelPlan(
+                                kernel_id=k0_id,
+                                role="single",
+                                grid=grid,
+                                live_values=packet_live,
+                                loop_phases=(replace(loop_phase, memory_accesses=scheduled),),
+                                epilogue_phases=(epi_phase,),
+                                produced_tensors=tuple(prod_tensors_s1),
+                            )
+                            obls = _build_region_obligations(region_stmts, analyzed, (kp0,), ())
+                            options.append(
+                                _RegionScheduleOption(
+                                    kernels=(kp0,),
+                                    internal_temporaries=(),
+                                    output_events=tuple(out_events_s1),
+                                    local_rewrites=(),
+                                    obligations=obls,
+                                    strategy_tag="cooperative_reduction",
+                                    params={
+                                        "rows_per_cta": rows_cta,
+                                        "threads": threads,
+                                        "vec_bytes": vec_b,
+                                        "split_factor": 1,
+                                        "split_order": "split_inner",
+                                        **({"load_issue_width": scheduled[0].independent_load_groups}
+                                           if scheduled and scheduled[0].load_packets_per_lane else {}),
+                                    },
+                                )
+                            )
                     else:
                         out_shape = tuple(analyzed.axis_map[a].extent for a in par_axes) if par_axes else (1,)
                         scratch_shape = (split_f,) + out_shape
@@ -6919,7 +6963,7 @@ def _lower_reduction_region(
                         epi_pass1 = LoopPhase(
                             phase_id=epi_pid,
                             iterations=1,
-                            instructions=tuple(tree_insts),
+                            instructions=tuple(_finish_wave_tree(tree_insts, waves_cta, rows_cta, hw_caps.wave_width)),
                             memory_accesses=(mem_sc_w,),
                             barriers_per_iter=(1 if needs_cross_wave_smem else 0),
                             shuffle_instruction_count=shfl_depth,
@@ -7811,6 +7855,7 @@ def canonical_plan_signature(plan: ProgramPlan) -> Tuple[Any, ...]:
                         b_tag,
                         acc.access_role,
                         acc.independent_load_groups,
+                        *((acc.load_packets_per_lane,) if acc.load_packets_per_lane else ()),
                         dg_tag,
                         acc.cache_policy,
                         acc.is_indirect,

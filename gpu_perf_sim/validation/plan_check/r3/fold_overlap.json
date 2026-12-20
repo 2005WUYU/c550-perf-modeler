@@ -1,0 +1,634 @@
+{
+  "a_sha256": "3646a37f1d375ef5cab8654ff1fda46f26d93d66a9d2ff515d4b46acb1748d8d",
+  "design": {
+    "hypothesis": "With two independent scalar requests per wave, issuing both before waiting reduces stream time if exposed read latency limits this geometry.",
+    "limits": "No prediction of the size of the effect. The original keeps a tail guard inside the loop. Compare it separately. Event times include chained dispatch. Instruction order alone cannot prove concurrent HBM service.",
+    "order": [
+      [
+        "immediate",
+        "deferred",
+        "original"
+      ],
+      [
+        "original",
+        "deferred",
+        "immediate"
+      ],
+      [
+        "original",
+        "deferred",
+        "immediate"
+      ],
+      [
+        "immediate",
+        "deferred",
+        "original"
+      ]
+    ],
+    "plan_hash": "5652b029eca36a55fd6f860c762a91728042a7e7f00d71fb6b21e575e2c6b0dd",
+    "prediction": "For each cache protocol, median paired immediate/deferred ratio > 1. Report all four ratios. Mixed signs provide weak evidence.",
+    "repeats": 9,
+    "rings": [
+      1,
+      3
+    ],
+    "scope": "paired mechanism diagnostic only",
+    "seed": 1729,
+    "source_sha256": {
+      "deferred": "e4e497a846826a1d4b2d6fde4bde98a00214680d66d559ea2bd4b0397bee66a8",
+      "immediate": "f8b6d764547496ade4d83eb16c87dfa1adbe912981968861bc37e33dd9514b00",
+      "original": "a5e48b5dfa633c0c5acc3288ae45dfef9ba4e2977fcde7c221aecc7d84506c59"
+    }
+  },
+  "exact_first_slot_count": 27,
+  "forecast_sha256": "41396ab84be101d22b4b0c29a80d4be1e81ace2a1a378070963cba2b8b9633fd",
+  "images": {
+    "deferred": {
+      "architecture": "xcore1000",
+      "assembly_sha256": "dd4e1d5dd1732c41163f7d56db932368db4c86d84c67f42a2389b6cbc9f7cc90",
+      "compiler": "mxcc version 1.0.0 (890c70f3aa)",
+      "device_sha256": "a0c96fe408c76d19f11d1aa79dd042e38ea3c2952aaef3afbcef1dd303599498",
+      "dynamic_shared_bytes": 0,
+      "grid": [
+        250,
+        1,
+        1
+      ],
+      "host_sha256": "0f9febce3d34cf1b275dc760433da2d8dc44b2a6a8334c39aef0e3d8f19add9d",
+      "match": "exact_except_trailing_alignment",
+      "mt_regs": 8,
+      "private_bytes": 0,
+      "source_verified": true,
+      "spill_ops": 0,
+      "st_regs": 14,
+      "static_shared_bytes": 0,
+      "threads": 256,
+      "verified": true
+    },
+    "immediate": {
+      "architecture": "xcore1000",
+      "assembly_sha256": "5a0565cc6381df374fff3023b7586b3c772f8f27e2948d6f3caf339e6bb6b132",
+      "compiler": "mxcc version 1.0.0 (890c70f3aa)",
+      "device_sha256": "14b2061357a4eb36486b177812eb5f9bdfa91d48b8b10185234c2a07a2bb8929",
+      "dynamic_shared_bytes": 0,
+      "grid": [
+        250,
+        1,
+        1
+      ],
+      "host_sha256": "2a8b4b28bb0a41ff69bd8a645cf57bf4ea0fca6e43df1657d0dacf1e4101046a",
+      "match": "exact_except_trailing_alignment",
+      "mt_regs": 8,
+      "private_bytes": 0,
+      "source_verified": true,
+      "spill_ops": 0,
+      "st_regs": 14,
+      "static_shared_bytes": 0,
+      "threads": 256,
+      "verified": true
+    },
+    "original": {
+      "architecture": "xcore1000",
+      "assembly_sha256": "7493092828502537833ac74c46b262160765185c3cd5698561324aa2cf21e66e",
+      "compiler": "mxcc version 1.0.0 (890c70f3aa)",
+      "device_sha256": "b58644f183b8d3d0d5924c18a6cb961459f89fc735fcced4c6528276768551c1",
+      "dynamic_shared_bytes": 0,
+      "grid": [
+        250,
+        1,
+        1
+      ],
+      "host_sha256": "a994634fa865cd243c2db35f856673c12a0f870245e9f8555455fab42a9746cf",
+      "match": "exact_except_trailing_alignment",
+      "mt_regs": 10,
+      "private_bytes": 0,
+      "source_verified": true,
+      "spill_ops": 0,
+      "st_regs": 16,
+      "static_shared_bytes": 0,
+      "threads": 256,
+      "verified": true
+    }
+  },
+  "pci_bus_id": "0000:48:00.0",
+  "reference_sha256": "e78d4dc4713d475f66e132b1c424d1dbf7c2481d15422820bf9474659585aba3",
+  "samples": {
+    "check-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        37.8880016505718
+      ],
+      "warmup_launches": 16,
+      "warmup_us": 1787.39202022552
+    },
+    "check-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        56.2720000743866
+      ],
+      "warmup_launches": 16,
+      "warmup_us": 1976.32002830505
+    },
+    "check-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        59.1839998960495
+      ],
+      "warmup_launches": 16,
+      "warmup_us": 2009.59992408752
+    },
+    "round-0-1-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        20.991999655962,
+        21.0079997777939,
+        21.1999993771315,
+        21.3440004736185,
+        21.1520008742809,
+        21.2799999862909,
+        21.136000752449,
+        21.1999993771315,
+        21.1999993771315
+      ],
+      "warmup_launches": 2848,
+      "warmup_us": 60366.0797774792
+    },
+    "round-0-1-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        31.50400146842,
+        31.6799990832806,
+        31.8400003015995,
+        31.6799990832806,
+        31.75999969244,
+        31.7119993269444,
+        31.5839983522892,
+        31.7279994487762,
+        31.6479988396168
+      ],
+      "warmup_launches": 1840,
+      "warmup_us": 60527.8722047806
+    },
+    "round-0-1-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        32.5919985771179,
+        32.8000001609325,
+        32.880000770092,
+        32.880000770092,
+        32.8000001609325,
+        32.8000001609325,
+        32.7519997954369,
+        32.9280011355877,
+        32.9120010137558
+      ],
+      "warmup_launches": 1760,
+      "warmup_us": 60425.7266521454
+    },
+    "round-0-3-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        21.063110894627,
+        21.1057778861788,
+        21.2906665272183,
+        21.176889538765,
+        21.2479995356666,
+        21.1626672082477,
+        21.2337772051493,
+        21.2906665272183,
+        21.1626672082477
+      ],
+      "warmup_launches": 2808,
+      "warmup_us": 60079.8720121384
+    },
+    "round-0-3-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        31.6728883319431,
+        31.7724446455638,
+        31.6728883319431,
+        31.5448873572879,
+        31.6728883319431,
+        31.6017766793569,
+        31.8008893065982,
+        31.7155553234948,
+        31.84355629815
+      ],
+      "warmup_launches": 1890,
+      "warmup_us": 60475.136756897
+    },
+    "round-0-3-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        32.640000184377,
+        32.8391095002492,
+        32.9244434833527,
+        32.8959988223182,
+        32.7680011590322,
+        32.8959988223182,
+        32.8959988223182,
+        32.8533318307665,
+        32.696889506446
+      ],
+      "warmup_launches": 1836,
+      "warmup_us": 60591.3600921631
+    },
+    "round-1-1-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        20.9279991686344,
+        21.2799999862909,
+        21.263999864459,
+        21.136000752449,
+        21.2159994989634,
+        21.1999993771315,
+        21.1200006306171,
+        21.136000752449,
+        21.2479997426271
+      ],
+      "warmup_launches": 2848,
+      "warmup_us": 60333.8240087032
+    },
+    "round-1-1-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        31.5999984741211,
+        31.7439995706081,
+        31.7119993269444,
+        31.7279994487762,
+        31.6479988396168,
+        31.6479988396168,
+        31.6799990832806,
+        31.7439995706081,
+        31.7279994487762
+      ],
+      "warmup_launches": 1824,
+      "warmup_us": 60332.800090313
+    },
+    "round-1-1-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        32.7039994299412,
+        32.8000001609325,
+        33.0719985067844,
+        32.735999673605,
+        32.7840000391006,
+        32.7039994299412,
+        32.7840000391006,
+        32.8640006482601,
+        32.6879993081093
+      ],
+      "warmup_launches": 1776,
+      "warmup_us": 60081.663608551
+    },
+    "round-1-3-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        21.0915555556615,
+        21.33333351877,
+        21.3191111882528,
+        21.1626672082477,
+        21.3048888577355,
+        21.2622218661838,
+        21.276444196701,
+        21.390222840839,
+        21.3191111882528
+      ],
+      "warmup_launches": 2772,
+      "warmup_us": 60184.8319172859
+    },
+    "round-1-3-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        31.5448873572879,
+        31.7439999845293,
+        31.7724446455638,
+        31.8151116371155,
+        31.9431126117706,
+        31.9004456202189,
+        31.7724446455638,
+        31.84355629815,
+        31.84355629815
+      ],
+      "warmup_launches": 1890,
+      "warmup_us": 60246.5280294418
+    },
+    "round-1-3-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        32.7680011590322,
+        32.8675541612837,
+        32.8675541612837,
+        32.7537788285149,
+        32.9244434833527,
+        32.8391095002492,
+        32.8675541612837,
+        32.9244434833527,
+        32.9671104749044
+      ],
+      "warmup_launches": 1818,
+      "warmup_us": 60452.0967006683
+    },
+    "round-2-1-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        21.1040005087852,
+        21.2159994989634,
+        21.0720002651215,
+        21.2960001081228,
+        21.3760007172823,
+        21.3280003517866,
+        21.1679991334677,
+        21.2159994989634,
+        21.2799999862909
+      ],
+      "warmup_launches": 2736,
+      "warmup_us": 60348.1593728065
+    },
+    "round-2-1-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        31.6799990832806,
+        31.7279994487762,
+        31.6479988396168,
+        31.5839983522892,
+        31.615998595953,
+        31.7439995706081,
+        31.6799990832806,
+        31.7439995706081,
+        31.6959992051125
+      ],
+      "warmup_launches": 1888,
+      "warmup_us": 60178.6873340607
+    },
+    "round-2-1-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        32.5919985771179,
+        32.9600013792515,
+        32.880000770092,
+        32.7840000391006,
+        32.8000001609325,
+        32.7840000391006,
+        32.6879993081093,
+        32.6719991862774,
+        32.7519997954369
+      ],
+      "warmup_launches": 1824,
+      "warmup_us": 60078.07970047
+    },
+    "round-2-3-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        21.1484448777305,
+        21.2479995356666,
+        21.2906665272183,
+        21.2906665272183,
+        21.1626672082477,
+        21.33333351877,
+        21.0915555556615,
+        21.2622218661838,
+        21.3191111882528
+      ],
+      "warmup_launches": 2808,
+      "warmup_us": 60238.8478517532
+    },
+    "round-2-3-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        31.7155553234948,
+        31.8577786286672,
+        31.7724446455638,
+        31.9146679507362,
+        31.7155553234948,
+        31.9146679507362,
+        31.729777654012,
+        31.8008893065982,
+        31.9004456202189
+      ],
+      "warmup_launches": 1890,
+      "warmup_us": 60361.9848489761
+    },
+    "round-2-3-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        32.5404438707564,
+        32.9528881443871,
+        32.9528881443871,
+        32.8533318307665,
+        32.6542225148943,
+        32.8533318307665,
+        32.7822234895494,
+        32.8391095002492,
+        32.8817764918009
+      ],
+      "warmup_launches": 1782,
+      "warmup_us": 60114.9437427521
+    },
+    "round-3-1-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        21.0720002651215,
+        21.0880003869534,
+        21.2319996207952,
+        21.2479997426271,
+        21.1999993771315,
+        21.2960001081228,
+        21.1040005087852,
+        21.1520008742809,
+        21.1679991334677
+      ],
+      "warmup_launches": 2752,
+      "warmup_us": 60300.5446195602
+    },
+    "round-3-1-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        31.615998595953,
+        31.7919999361038,
+        31.75999969244,
+        32.0639982819557,
+        31.6799990832806,
+        31.7119993269444,
+        31.7759998142719,
+        31.8400003015995,
+        31.6799990832806
+      ],
+      "warmup_launches": 1888,
+      "warmup_us": 60191.2324428558
+    },
+    "round-3-1-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 16,
+      "samples_us": [
+        32.6879993081093,
+        32.8640006482601,
+        32.8000001609325,
+        32.7840000391006,
+        32.7199995517731,
+        32.8000001609325,
+        32.8000001609325,
+        32.7039994299412,
+        32.7679999172688
+      ],
+      "warmup_launches": 1760,
+      "warmup_us": 60408.0638885498
+    },
+    "round-3-3-deferred": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        21.2195548746321,
+        21.33333351877,
+        21.3048888577355,
+        21.390222840839,
+        21.276444196701,
+        21.3048888577355,
+        21.3760005103217,
+        21.276444196701,
+        21.3760005103217
+      ],
+      "warmup_launches": 2826,
+      "warmup_us": 60200.9596824646
+    },
+    "round-3-3-immediate": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        31.6728883319431,
+        31.786666976081,
+        31.729777654012,
+        31.6586660014258,
+        31.786666976081,
+        31.7724446455638,
+        31.729777654012,
+        31.6444436709086,
+        31.7013329929776
+      ],
+      "warmup_launches": 1854,
+      "warmup_us": 60103.1675338745
+    },
+    "round-3-3-original": {
+      "active_blocks_per_cu": 8,
+      "batch": 18,
+      "samples_us": [
+        32.6115555233426,
+        32.9813328054216,
+        32.8533318307665,
+        32.8675541612837,
+        32.8106681505839,
+        32.8106681505839,
+        32.9955551359389,
+        32.9813328054216,
+        32.8817764918009
+      ],
+      "warmup_launches": 1818,
+      "warmup_us": 60415.4887199402
+    }
+  },
+  "summary": {
+    "1": {
+      "median_paired_ratio": 1.4950943460547015,
+      "median_us": {
+        "deferred": 21.1999993771315,
+        "immediate": 31.6959992051125,
+        "original": 32.7840000391006
+      },
+      "paired_ratios": [
+        1.4943396233046073,
+        1.4958490688047956,
+        1.4932126617380654,
+        1.5003779758392848
+      ],
+      "rounds_us": [
+        {
+          "deferred": 21.1999993771315,
+          "immediate": 31.6799990832806,
+          "original": 32.8000001609325
+        },
+        {
+          "deferred": 21.1999993771315,
+          "immediate": 31.7119993269444,
+          "original": 32.7840000391006
+        },
+        {
+          "deferred": 21.2159994989634,
+          "immediate": 31.6799990832806,
+          "original": 32.7840000391006
+        },
+        {
+          "deferred": 21.1679991334677,
+          "immediate": 31.75999969244,
+          "original": 32.7840000391006
+        }
+      ]
+    },
+    "3": {
+      "median_paired_ratio": 1.4944795206911772,
+      "median_us": {
+        "deferred": 21.28355536195965,
+        "immediate": 31.765333480305102,
+        "original": 32.8604429960251
+      },
+      "paired_ratios": [
+        1.4956345819325745,
+        1.4933244594497799,
+        1.495652218603526,
+        1.489319088491343
+      ],
+      "rounds_us": [
+        {
+          "deferred": 21.176889538765,
+          "immediate": 31.6728883319431,
+          "original": 32.8533318307665
+        },
+        {
+          "deferred": 21.3048888577355,
+          "immediate": 31.8151116371155,
+          "original": 32.8675541612837
+        },
+        {
+          "deferred": 21.2622218661838,
+          "immediate": 31.8008893065982,
+          "original": 32.8533318307665
+        },
+        {
+          "deferred": 21.3048888577355,
+          "immediate": 31.729777654012,
+          "original": 32.8675541612837
+        }
+      ]
+    }
+  },
+  "swap": {
+    "swapped_asm_lines": [
+      73,
+      74
+    ],
+    "swapped_elf_byte_offset": 4584
+  },
+  "timing_scope": "stream_amortized"
+}

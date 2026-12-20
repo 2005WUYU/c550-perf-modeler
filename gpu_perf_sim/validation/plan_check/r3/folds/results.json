@@ -1,0 +1,737 @@
+{
+  "reduce": {
+    "evaluated": 27,
+    "forecast_sha256": "203a3d35ba70c048f1434a1727ac3114793323d3ffe820ddd5c8d376c85dfa25",
+    "prospective": false,
+    "records": [
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "108bb99d82db9d620e3b9df0ce56737e370e3a9102a3425e956792049191f0fb",
+        "diagnostic_ape_pct": 18.496429481529642,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "83dc7baa833d2a2d2dc84a6b0118c35450563805d395362605b4e0bb1a38e8e7",
+        "predicted_us": 17.226595278056696,
+        "requested_issue_width": null,
+        "role": "pick",
+        "rotate_all_us": 21.136000752449,
+        "samples_us": [
+          20.9599994122982,
+          21.2960001081228,
+          21.1200006306171,
+          21.136000752449,
+          21.136000752449,
+          21.1200006306171,
+          21.136000752449,
+          21.2159994989634,
+          21.2159994989634,
+          21.1679991334677
+        ],
+        "scope": "unverified",
+        "slot": "0",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 2,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 256,
+          "vec_bytes": 1
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "d418b718252495c01b95b5f038cba8165f8eecc7b1eb484e466dee5ba999fd58",
+        "diagnostic_ape_pct": 49.59573773256143,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "c0ea255357c0c22a44d09c393658efd55d35cf8ad92b4c5e2d38d6812741897d",
+        "predicted_us": 22.211975691984087,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 14.848000369966,
+        "samples_us": [
+          14.9919996038079,
+          14.9440001696348,
+          14.7839998826385,
+          14.8320002481341,
+          14.848000369966,
+          14.6559998393059,
+          15.0079997256398,
+          14.8639995604753,
+          14.8000000044703,
+          14.848000369966
+        ],
+        "scope": "unverified",
+        "slot": "1",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 64,
+          "vec_bytes": 16
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "0293b0140d8c449815356cb072c47f595326fbe86912ab0ddfd7e24071c757df",
+        "diagnostic_ape_pct": 63.72732340068019,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "579e0d5f790b3e02c779d49de98e1127ec3cbd0dc345bbe036c8abd2743cce01",
+        "predicted_us": 22.869432841183734,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 13.968000188469901,
+        "samples_us": [
+          13.9039997011423,
+          13.952000066638,
+          14.015999622643,
+          14.0639999881387,
+          14.3680004402995,
+          13.8400001451373,
+          13.8879995793104,
+          14.015999622643,
+          13.9359999448061,
+          13.9840003103018
+        ],
+        "scope": "unverified",
+        "slot": "2",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 512,
+          "vec_bytes": 16
+        }
+      }
+    ],
+    "selection_loss_pct": 51.31730002334933,
+    "shape": {
+      "rows": 1024,
+      "width": 4096
+    }
+  },
+  "reduce_tail": {
+    "evaluated": 45,
+    "forecast_sha256": "4b3fa5febf22349f31e35c5c34f70bbb8b78fe9cfa17ce44644d485ca1d96a56",
+    "prospective": false,
+    "records": [
+      {
+        "assembly_match": "exact",
+        "device_sha256": "ed8edf1b44a67d0ba5f5971f71fa3038e7ebeb14f896f8dbc248b56fe43208af",
+        "diagnostic_ape_pct": 4.010176521942299,
+        "differences": [
+          "One scalar store per result replaces a packed multi-row store.",
+          "One lane per wave writes its own row. The plan groups output lanes in a single wave."
+        ],
+        "first_loads_before_wait": 2,
+        "issue_check": true,
+        "pci": "0000:34:00.0",
+        "plan_hash": "67ddaae4d97a1d0a1dfeaef3ae51ded8075d4cd06667dc367f9a44d5b28610e8",
+        "predicted_us": 20.648477471838472,
+        "requested_issue_width": 2,
+        "role": "pick",
+        "rotate_all_us": 21.5111109945509,
+        "samples_us": [
+          21.390222840839,
+          21.6177784734302,
+          21.5182221598095,
+          21.4897774987751,
+          21.546666820844,
+          21.3191111882528,
+          21.6888884703318,
+          21.5751114818785,
+          21.5039998292923,
+          21.4755551682578
+        ],
+        "scope": "known_difference",
+        "slot": "0",
+        "status": "numeric_pass",
+        "strategy": {
+          "load_issue_width": 2,
+          "rows_per_cta": 4,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 256,
+          "vec_bytes": 8
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "2ee46cbc7bbda989eb0fd0ea8d9c7db41974996044f5b196e92b44e96efa6b0d",
+        "diagnostic_ape_pct": 30.154957193756537,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "79527b4b5d02250f1457b97d9bff4ef9050d8c54a07eb8697166e35835d8e744",
+        "predicted_us": 26.701294019242166,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 38.22933302985295,
+        "samples_us": [
+          38.2435553603702,
+          38.2151106993357,
+          38.2577776908875,
+          38.0302237139808,
+          38.2008883688185,
+          38.0586650636461,
+          38.1297767162323,
+          38.2435553603702,
+          38.3004446824392,
+          38.2577776908875
+        ],
+        "scope": "unverified",
+        "slot": "1",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 64,
+          "vec_bytes": 1
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "6724a7e37e40b42dfee2c956c34ef449927c5af37a683047850c31634faeb654",
+        "diagnostic_ape_pct": 8.414347147147616,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "51d7f0f9eaf94527fc004b5e71141c1485d4ca659f951fef9f8fd9cbb7e2cb41",
+        "predicted_us": 22.42683301563545,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 20.68622244728935,
+        "samples_us": [
+          20.4373333189223,
+          20.7075559430652,
+          20.6791112820307,
+          20.693333612548,
+          20.6648889515135,
+          20.4373333189223,
+          20.7644452651342,
+          20.7360006040997,
+          20.7075559430652,
+          20.5937772989273
+        ],
+        "scope": "unverified",
+        "slot": "2",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 512,
+          "vec_bytes": 1
+        }
+      }
+    ],
+    "selection_loss_pct": 3.987622918410816,
+    "shape": {
+      "rows": 997,
+      "width": 4093
+    }
+  },
+  "rows_a": {
+    "evaluated": 45,
+    "forecast_sha256": "ea8a530e52e533e7704db1c601117ad17df53b656a8657753800288cc8f18a32",
+    "prospective": true,
+    "records": [
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "3703ca981ac93269f440f7c3ff8ad2365ead9b2f15cf86e3fdedd5b9c7671365",
+        "diagnostic_ape_pct": 21.655363627346922,
+        "differences": [
+          "One scalar store per result replaces a packed multi-row store.",
+          "One lane per wave writes its own row. The plan groups output lanes in a single wave."
+        ],
+        "first_loads_before_wait": 2,
+        "issue_check": true,
+        "pci": "0000:34:00.0",
+        "plan_hash": "e6b954017763227a29f71e3ac6ce1e8f6b2f0d1c60ffbda74e10c5c69203509e",
+        "predicted_us": 13.28098319535007,
+        "requested_issue_width": 2,
+        "role": "pick",
+        "rotate_all_us": 16.952000558376348,
+        "samples_us": [
+          16.7839992791414,
+          17.0399993658066,
+          16.8960001319647,
+          16.992000862956,
+          16.9600006192923,
+          16.9120002537966,
+          16.9280003756285,
+          17.0079991221428,
+          16.992000862956,
+          16.9440004974604
+        ],
+        "scope": "known_difference",
+        "slot": "0",
+        "status": "numeric_pass",
+        "strategy": {
+          "load_issue_width": 2,
+          "rows_per_cta": 4,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 256,
+          "vec_bytes": 8
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "741ed7dd4db996d93bc61276baf6d19fa2055780f4d865d899f5b11e024b6395",
+        "diagnostic_ape_pct": 25.097939039988194,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "6b98793b72cab7cdadcd504c63c64ee630d65736e0fe1da8ed6712748aa17911",
+        "predicted_us": 20.822772453554826,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 27.79999934136865,
+        "samples_us": [
+          27.8239995241165,
+          27.7759991586208,
+          27.8559997677803,
+          27.8079994022846,
+          27.7440007776022,
+          27.7919992804527,
+          27.7440007776022,
+          27.8719998896122,
+          27.7919992804527,
+          27.8880000114441
+        ],
+        "scope": "unverified",
+        "slot": "1",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 64,
+          "vec_bytes": 1
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "25d24c9dba96e18e416ff11235410d8c3e7400675ed00abba06063ffa6f3b0a0",
+        "diagnostic_ape_pct": 9.66922988549248,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "7fc30c188f4a65a6cc1d540e339e28a3113116371a4ed3eda7d09f395ab32b94",
+        "predicted_us": 14.634262138613177,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 13.3440000936389,
+        "samples_us": [
+          13.2799996063113,
+          13.5840000584722,
+          13.5840000584722,
+          13.5199995711446,
+          13.6000001803041,
+          13.1999999284744,
+          13.2480002939701,
+          13.3600002154708,
+          13.327999971807,
+          13.2799996063113
+        ],
+        "scope": "unverified",
+        "slot": "2",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 512,
+          "vec_bytes": 1
+        }
+      }
+    ],
+    "selection_loss_pct": 27.038372597564543,
+    "shape": {
+      "rows": 761,
+      "width": 3071
+    }
+  },
+  "rows_b": {
+    "evaluated": 27,
+    "forecast_sha256": "d73078b27e000e4c0e7739f920888cfe61d3ca374404631e065d0bdd6912e093",
+    "prospective": true,
+    "records": [
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "0fbcd8fc1b2b56b72795f0d104916ebe8c7614871b28d8a68938adec2c663b87",
+        "diagnostic_ape_pct": 12.402902946705485,
+        "differences": [
+          "One scalar store per result replaces a packed multi-row store.",
+          "One lane per wave writes its own row. The plan groups output lanes in a single wave."
+        ],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "bab69e9e75632391b628e361ae58c7cd00515f7ceec146842e9d97d7b7bd3932",
+        "predicted_us": 11.268490708570868,
+        "requested_issue_width": null,
+        "role": "pick",
+        "rotate_all_us": 12.864000163972399,
+        "samples_us": [
+          12.7520002424717,
+          12.9279997199774,
+          12.8480000421405,
+          12.9279997199774,
+          12.8960004076362,
+          12.7520002424717,
+          12.9119995981455,
+          12.7360001206398,
+          12.7680003643036,
+          12.8800002858043
+        ],
+        "scope": "known_difference",
+        "slot": "0",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 4,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 256,
+          "vec_bytes": 8
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "51a59e697905805bd8a8004018577ead1d9eb7cccfcf34aaf5593b872f58589b",
+        "diagnostic_ape_pct": 29.756458990426516,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "0d5015db2bb174f03417fad730cac73467e6c4f948bcbd76b084bc68b2fbec0a",
+        "predicted_us": 12.799176689518195,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 9.86399967223406,
+        "samples_us": [
+          9.74399968981743,
+          9.8879998549819,
+          9.77599993348122,
+          9.8240002989769,
+          9.85599961131811,
+          9.79200005531311,
+          9.87199973315001,
+          9.87199973315001,
+          9.8879998549819,
+          9.87199973315001
+        ],
+        "scope": "unverified",
+        "slot": "1",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 64,
+          "vec_bytes": 16
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "80d1a166d57409f0a9a5126dbfd6a01db9d95c099c924a81ae9afed3919f5958",
+        "diagnostic_ape_pct": 80.07067967899452,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "2c6d073fab9fcbf3d85fbc374119b28f1c2ed8961e51c24b8e458cfc3c5bad1f",
+        "predicted_us": 17.330001685421063,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 9.623999707400799,
+        "samples_us": [
+          9.51999984681606,
+          9.68000013381243,
+          9.68000013381243,
+          9.63199976831675,
+          9.64799989014864,
+          9.51999984681606,
+          9.61599964648485,
+          9.55200009047985,
+          9.56800021231174,
+          9.64799989014864
+        ],
+        "scope": "unverified",
+        "slot": "2",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 512,
+          "vec_bytes": 16
+        }
+      }
+    ],
+    "selection_loss_pct": 33.66584117911038,
+    "shape": {
+      "rows": 1289,
+      "width": 2048
+    }
+  },
+  "rows_c": {
+    "evaluated": 44,
+    "forecast_sha256": "f3b6870a8d1f8f90f7377d97f77a07aaaf588dfed14f42f5a35d7451e1ddf21d",
+    "prospective": true,
+    "records": [
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "828a5361e5303d4ef62dd75037324e55abe33a4bc121d69ed1bf00c71b22de21",
+        "diagnostic_ape_pct": 20.20161599578527,
+        "differences": [
+          "One scalar store per result replaces a packed multi-row store.",
+          "One lane per wave writes its own row. The plan groups output lanes in a single wave."
+        ],
+        "first_loads_before_wait": 1,
+        "issue_check": true,
+        "pci": "0000:34:00.0",
+        "plan_hash": "9adde6d759321b3bffc913fc90870734295024b639b63ff8745592c371a09a0e",
+        "predicted_us": 13.552958179290869,
+        "requested_issue_width": 1,
+        "role": "pick",
+        "rotate_all_us": 16.9840008020401,
+        "samples_us": [
+          16.8639998883009,
+          17.0399993658066,
+          17.1360000967979,
+          16.9280003756285,
+          16.9760007411242,
+          16.9760007411242,
+          17.0879997313023,
+          16.992000862956,
+          17.3439998179674,
+          16.9440004974604
+        ],
+        "scope": "known_difference",
+        "slot": "0",
+        "status": "numeric_pass",
+        "strategy": {
+          "load_issue_width": 1,
+          "rows_per_cta": 4,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 256,
+          "vec_bytes": 8
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "f5ae4a62a6e5d7e2246dcc1dbc45153f2e0f5af75bbb64fedee97b134a2a6f43",
+        "diagnostic_ape_pct": 15.163893616761936,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "ca896c7461ca9bc15bf50bfc1cfc2bb1e26845382da357cb590877650916b16d",
+        "predicted_us": 15.48767899748593,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 18.2559993118048,
+        "samples_us": [
+          18.1760005652905,
+          18.1760005652905,
+          18.3039996773005,
+          18.3520000427961,
+          18.2719994336367,
+          18.2559993118048,
+          18.2080008089542,
+          18.2559993118048,
+          18.1920006871223,
+          18.3199997991323
+        ],
+        "scope": "unverified",
+        "slot": "1",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 64,
+          "vec_bytes": 1
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "036ea344ad578acb46fbccce108ce0a558faee523c84c06471b5089a0fd5151a",
+        "diagnostic_ape_pct": 10.686604228886832,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "58fce88f451063da5711471d8c032ab83ef7408229574900a4f5bc670b0b6558",
+        "predicted_us": 16.18680855486238,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 14.6239995956421,
+        "samples_us": [
+          14.4800003618002,
+          14.7200003266335,
+          14.6239995956421,
+          14.6239995956421,
+          14.6239995956421,
+          14.5439999178052,
+          14.7200003266335,
+          14.6719999611378,
+          14.5920002833009,
+          14.639999717474
+        ],
+        "scope": "unverified",
+        "slot": "2",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 512,
+          "vec_bytes": 1
+        }
+      }
+    ],
+    "selection_loss_pct": 16.137864275524684,
+    "shape": {
+      "rows": 1537,
+      "width": 1533
+    }
+  },
+  "rows_d": {
+    "evaluated": 27,
+    "forecast_sha256": "ba7e58d248986d6ea0ebb71aea3538e07e7640ebb03b87670392f538a496878b",
+    "prospective": true,
+    "records": [
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "dbceba62dc942d350536ebc0c59b73b834fc96f78eaccee24d8444dfc066fec1",
+        "diagnostic_ape_pct": 6.30318680758225,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "61389f8260710aff3acc535d0c2337518370ec8b2aee9f144286cd5729cce4b5",
+        "predicted_us": 21.767643592721818,
+        "requested_issue_width": null,
+        "role": "pick",
+        "rotate_all_us": 23.2319999486208,
+        "samples_us": [
+          23.0560004711151,
+          23.1839995831251,
+          23.4239995479584,
+          23.2319999486208,
+          23.2319999486208,
+          23.1519993394613,
+          23.2480000704527,
+          23.5360004007816,
+          23.1040008366108,
+          23.3280006796122
+        ],
+        "scope": "unverified",
+        "slot": "0",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 2,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 512,
+          "vec_bytes": 1
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "fdf6016919b24246719adfdd8e6bfd7755020f18acad4b55792669c66f60588e",
+        "diagnostic_ape_pct": 16.44833785736617,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "fc9811f855bef06095229ef01a34eb29587a07aa21a36798bfbc1ff3caefc49f",
+        "predicted_us": 26.08442674997459,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 22.399999201297803,
+        "samples_us": [
+          22.1439991146326,
+          22.5760005414486,
+          22.4159993231297,
+          22.4159993231297,
+          22.3360005766153,
+          22.3680008202791,
+          22.5920006632805,
+          22.2079996019602,
+          22.4479995667934,
+          22.3839990794659
+        ],
+        "scope": "unverified",
+        "slot": "1",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 64,
+          "vec_bytes": 16
+        }
+      },
+      {
+        "assembly_match": "exact_except_trailing_alignment",
+        "device_sha256": "83e6c1a3b039ca9b5a6f1c40b3ba96db802da876800df859dd478f911b7623e8",
+        "diagnostic_ape_pct": 61.4011210075133,
+        "differences": [],
+        "first_loads_before_wait": 1,
+        "issue_check": null,
+        "pci": "0000:34:00.0",
+        "plan_hash": "d4a2a4ba4ae4e37ba6a09cffddda340cbf7d1e55e267fac74db7061e09234885",
+        "predicted_us": 26.573081479102548,
+        "requested_issue_width": null,
+        "role": "control",
+        "rotate_all_us": 16.4640005677938,
+        "samples_us": [
+          16.3359995931387,
+          16.5119990706444,
+          16.4640005677938,
+          16.448000445962,
+          16.5279991924763,
+          16.2560008466244,
+          16.4640005677938,
+          16.4640005677938,
+          16.4320003241301,
+          16.4800006896257
+        ],
+        "scope": "unverified",
+        "slot": "2",
+        "status": "numeric_pass",
+        "strategy": {
+          "rows_per_cta": 1,
+          "split_factor": 1,
+          "split_order": "split_inner",
+          "threads": 512,
+          "vec_bytes": 16
+        }
+      }
+    ],
+    "selection_loss_pct": 41.107866541661096,
+    "shape": {
+      "rows": 641,
+      "width": 8192
+    }
+  }
+}

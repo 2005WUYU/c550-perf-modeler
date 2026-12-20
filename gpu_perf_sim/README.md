@@ -17,28 +17,29 @@ python3 examples/offline.py --json
 
 [示例源码](examples/offline.py) 的 `row_sum` 给出 `Y[i] = sum_j abs(X[i,j])` 的数学定义。可以修改它来试别的表达式。模拟器推导依赖、生成候选、检查合法性并按链式入队时间选方案。使用 `--json` 可以查看搜索覆盖、入选计划、每个阶段的资源占用、L2 状态和峰值临时内存。
 
-使用 C550 v1.3 画像和轮转输入时，两组各评价了当前搜索空间内的全部 27 项。下面是模型预测，单位为微秒。
+使用 C550 v1.3 画像和轮转输入时，两组分别评价了当前搜索空间内的全部 27 项与 45 项。下面是模型预测，单位为微秒。
 
 | 输入形状 | 纯核 | 连续入队均摊 | 图重放 |
 |---|---:|---:|---:|
 | 1024 × 4096 | 14.027 | 17.227 | 27.643 |
 | 997 × 4093 | 17.448 | 20.648 | 31.064 |
 
-三列是不同执行方式下的时间，不能相加。穷举只能找到模型在给定空间内的首选。这两组归约在首轮已实测的三个候选中，复算均未选中实测最快者。详见[第二轮复核](validation/plan_check/ROUND2.md)。
+三列是不同执行方式下的时间，不能相加。穷举只能找到模型在给定空间内的首选。[第三轮真机复核](validation/plan_check/ROUND3.md)中，这两组首选实测分别比三个实现中最快的慢 51.32% 和 3.99%。另测四个新尺寸，12 个实现数值都通过，但四次首选均落后于对照，损失中位数为 30.35%。当前模型仍不适合独立做最终选型。
 
 ## 复现和验证
 
-下列命令在本目录执行。测试需要 pytest。第一条命令运行 Git 轻量版已验证的 106 项 CPU 测试。其余命令从数学式生成一份预测记录，内含首选和两项实验对照。
+下列命令在本目录执行。测试需要 pytest。第一条命令运行 Git 轻量版已验证的 117 项 CPU 测试。第二条命令复算六组归约的访存明细。其余命令从数学式生成一份预测记录，内含首选和两项实验对照。
 
 ```bash
 python3 -m pytest -q $(cat validation/offline_tests.txt)
+python3 validation/plan_check/explain_folds.py
 out=$(mktemp -d)
 python3 -m gpu_perf_sim.validation.plan_check freeze reduce "$out"
 ls "$out/reduce.json"
 ```
 
 - [方法与代码对照](RESEARCH_MAP.md)说明如何把编译器前端、策略搜索、物理建模和验证后端接起来。
-- [首轮真机记录](validation/plan_check/REPORT.md)和[结果表](validation/plan_check/C550-first-validation.csv)保留数值失败与对照实验。[第二轮结果表](validation/plan_check/C550-round2.csv)区分同调度复算、新搜索与历史计时。第二轮新增的 18 个候选核仅完成离线编译。
+- [首轮真机记录](validation/plan_check/REPORT.md)和[结果表](validation/plan_check/C550-first-validation.csv)保留数值失败与对照实验。[第二轮结果表](validation/plan_check/C550-round2.csv)区分同调度复算、新搜索与历史计时。[第三轮](validation/plan_check/ROUND3.md)补齐第二轮 18 个核的[真机数值检查与计时记录](validation/plan_check/r3/measurements.csv)，并单列改动后的[归约对照](validation/plan_check/r3/folds/read_paths.csv)。
 - 首轮 4096³ 的两个原版 CPU 搜索已经跑完。[B 的下标为 k,n](validation/plan_check/square_nn-original-check.json) 和 [B 的下标为 n,k](validation/plan_check/square_nt-original-check.json) 两组均与各自压缩计算的预测文件逐字节相同。该检查只验证两种计算路径的一致性。
 - [验证后端说明](validation/plan_check/README.md)面向持有工具链或完整档案的使用者。它只支持部分表达式与调度。常规离线预测不依赖编译器和真机标签。
 
