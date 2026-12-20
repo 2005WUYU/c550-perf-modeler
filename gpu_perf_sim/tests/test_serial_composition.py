@@ -95,3 +95,48 @@ def test_reject_ambiguous_storage_and_invalid_calls(profile, pair):
         simulate_serial(pair, profile, bindings=())
     with pytest.raises(TypeError, match="ordered"):
         simulate_serial(set(), profile)
+
+
+def test_device_only_selection_and_bill(pair, profile):
+    import json
+    from gpu_perf_sim.search import simulate_workload
+    from gpu_perf_sim.op_sim.specs import ExecutionContext
+
+    single = simulate_workload(pair[0], profile, ExecutionContext(
+        "cold", timing_mode="pure_kernel", cache_protocol="stage2_carried"))
+    one = simulate_serial(pair[:1], profile, selection_objective="pure_kernel")
+    chain = simulate_serial(pair, profile, selection_objective="pure_kernel")
+    assert single.selected_objective_us == pytest.approx(one.T_hw_attainable_us)
+    assert one.T_hw_attainable_us == chain.kernel_pure_us[0]
+    assert one.resource_bill()["calls"][0] == chain.resource_bill()["calls"][0]
+    for run in (one, chain):
+        assert all(r.selection_objective == "pure_kernel" and r.selected_objective_us ==
+                   pytest.approx(r.operator_result.T_hw_attainable_us) for r in run.results)
+        bill = json.loads(json.dumps(run.resource_bill(), allow_nan=False))
+        assert bill["T_hw_attainable_us"] == pytest.approx(sum(bill["kernel_pure_us"]))
+        assert bill["totals"]["kernel_launches"] == len(bill["kernel_pure_us"])
+        for field in ("hbm_read_bytes", "hbm_write_bytes"):
+            assert bill["totals"][field] == sum(p[field] for p in bill["phases"])
+        assert bill["totals"]["hbm_read_bytes"] == 128 * 32 * 4
+        assert bill["peak_workspace_bytes"] == 0
+        assert all(p["comm_engine_occupancy"]["nic_egress_frac"] == 0 for p in bill["phases"])
+    assert one.peak_transient_bytes == 0
+    assert chain.peak_intermediate_bytes == chain.peak_transient_bytes == 512
+    assert chain.resource_bill()["calls"][1]["l2"]["input_l2_warm_bytes_applied"] == {"Y": 512}
+    assert compare_joined(chain.results, profile)["matched"]
+    assert simulate_serial(pair, profile, selection_objective="pure_kernel").resource_bill() == chain.resource_bill()
+
+
+def test_missing_local_objective_never_priced_as_success(pair, profile, monkeypatch):
+    from gpu_perf_sim.composition import serial
+
+    with pytest.raises(ValueError, match="local objective"):
+        simulate_serial(pair, profile, selection_objective="graph_replay")
+    original = serial.simulate_workload
+
+    def unpriced(*args, **kwargs):
+        return replace(original(*args, **kwargs), selected_objective_us=None)
+
+    monkeypatch.setattr(serial, "simulate_workload", unpriced)
+    with pytest.raises(ValueError, match="no priced plan"):
+        simulate_serial(pair, profile, selection_objective="pure_kernel")

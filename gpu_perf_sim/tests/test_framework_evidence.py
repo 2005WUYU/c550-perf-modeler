@@ -94,3 +94,38 @@ def test_kernel_geometry_preserves_multiplicity_and_ignores_enumeration_order(ev
     assert compare(raw, obs)["cases"][0]["kernel_match"] is False
     obs["cases"][0]["nodes"] = None
     assert compare(raw, obs)["cases"][0]["kernel_match"] is None
+
+
+def test_host_transfer_reports_both_counterfactual_and_new_forecast():
+    root = ROOT / "transfer"
+    data = json.loads((root / "forecast.json").read_bytes())
+    assert data["host"]["source_sha256"] == hashlib.sha256((ROOT / "measurements.json").read_bytes()).hexdigest()
+    result = score(root)
+    assert result["forecast_sha256"] == "4ad436fd1e0a3675d892b5a474d7b48f06f3690bd66a7fd2bc50de763dcecf7a"
+    assert hashlib.sha256((root / "measurements.json").read_bytes()).hexdigest() == (
+        "bb973805b629eb1cacd375278eddba0c7212c94926d56d9b4b5cf227ab9ed655"
+    )
+    rows = result["cases"]
+    assert len(rows) == 6 and all(not r["issues"] and r["kernel_match"] is False for r in rows)
+    assert sum(r["faster_mode"]["match"] for r in rows) == 6
+    assert sum(r["device_only_faster_mode"]["match"] for r in rows) == 4
+    assert sum(p[m]["match"] for p in result["faster_placement"] for m in ("eager", "graph")) == 5
+    assert result["summary"]["eager"]["mdape_pct"] > result["summary"]["device_only"]["mdape_pct"]
+    assert max(r["eager"]["ape_pct"] for r in rows) < max(r["device_only"]["ape_pct"] for r in rows)
+
+
+def test_reconstruct_host_schedule_from_frozen_device_forecasts():
+    pytest.importorskip("torch")
+    pytest.importorskip("simpy")
+    from validation.framework.forecast import price_queue, prior_host_cost
+
+    data = json.loads((ROOT / "transfer/forecast.json").read_bytes())
+    host = data["host"]
+    import torch
+    if str(torch.__version__) == data["torch"]:
+        assert prior_host_cost() == host
+    for row in data["cases"]:
+        expected = row["eager_us"]
+        row["eager_us"] = row["device_only_us"]
+        price_queue(row, data["design"]["batch"], host)
+        assert row["eager_us"] == pytest.approx(expected, rel=1e-12)
