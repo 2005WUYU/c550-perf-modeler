@@ -1,0 +1,218 @@
+{
+  "shape": [
+    16,
+    128
+  ],
+  "budget": 2048,
+  "profile": "metax_c550_v1_3",
+  "context": {
+    "context_id": "cold",
+    "timing_mode": "stream_amortized",
+    "cache_protocol": "rotate_all",
+    "workspace_limit_bytes": null,
+    "batch_amortize_hint": null,
+    "input_l2_warm_bytes": {}
+  },
+  "cpu_inputs_checked": 16,
+  "inline": {
+    "original": {
+      "signatures": "cc0e20567c8b5bf177381fdc",
+      "logical_ops": {
+        "neg_abs": 262144.0,
+        "add": 262144.0,
+        "div": 2048.0
+      },
+      "evaluated": 27,
+      "legal": 27,
+      "completeness": "exhaustive_declared_space",
+      "unresolved": 0,
+      "pure_kernel_us": 1.0120000199999994,
+      "scope": "unwitnessed",
+      "supported": "supported",
+      "interval": null,
+      "selected_objective_us": 4.21199994,
+      "modes": [],
+      "kernels": 1,
+      "chosen_grid": [
+        [
+          16,
+          32,
+          1
+        ]
+      ],
+      "limitations": [
+        "L_bound_strict_us is None because HardwareProfile provides empirical measured envelopes rather than documented architectural upper bounds."
+      ]
+    },
+    "normalized": {
+      "signatures": "fb7df76a7ded9afe2b36abd6",
+      "logical_ops": {
+        "neg_abs": 2048.0,
+        "add": 2048.0,
+        "div": 2048.0
+      },
+      "evaluated": 810,
+      "legal": 810,
+      "completeness": "exhaustive_declared_space",
+      "unresolved": 0,
+      "pure_kernel_us": 0.28172842150796823,
+      "scope": "unwitnessed",
+      "supported": "supported",
+      "interval": null,
+      "selected_objective_us": 3.481728341507968,
+      "modes": [
+        "retained_register",
+        "retained_shared",
+        "two_pass_recompute"
+      ],
+      "kernels": 1,
+      "chosen_grid": [
+        [
+          16,
+          1,
+          1
+        ]
+      ],
+      "limitations": [
+        "L_bound_strict_us is None because HardwareProfile provides empirical measured envelopes rather than documented architectural upper bounds."
+      ]
+    }
+  },
+  "named_distinct_axis": {
+    "original": {
+      "signatures": "8edca7fba6972eecd772c4b3",
+      "logical_ops": {
+        "neg_abs": 2048.0,
+        "add": 2048.0,
+        "div": 2048.0
+      },
+      "evaluated": 729,
+      "legal": 729,
+      "completeness": "exhaustive_declared_space",
+      "unresolved": 0,
+      "pure_kernel_us": 0.3054794974557618,
+      "scope": "unwitnessed",
+      "supported": "supported",
+      "interval": null,
+      "selected_objective_us": 6.705479337455762,
+      "modes": [],
+      "kernels": 2,
+      "chosen_grid": [
+        [
+          8,
+          1,
+          1
+        ],
+        [
+          16,
+          1,
+          1
+        ]
+      ],
+      "limitations": [
+        "L_bound_strict_us is None because HardwareProfile provides empirical measured envelopes rather than documented architectural upper bounds."
+      ]
+    },
+    "normalized": {
+      "signatures": "fb7df76a7ded9afe2b36abd6",
+      "logical_ops": {
+        "neg_abs": 2048.0,
+        "add": 2048.0,
+        "div": 2048.0
+      },
+      "evaluated": 810,
+      "legal": 810,
+      "completeness": "exhaustive_declared_space",
+      "unresolved": 0,
+      "pure_kernel_us": 0.28172842150796823,
+      "scope": "unwitnessed",
+      "supported": "supported",
+      "interval": null,
+      "selected_objective_us": 3.481728341507968,
+      "modes": [
+        "retained_register",
+        "retained_shared",
+        "two_pass_recompute"
+      ],
+      "kernels": 1,
+      "chosen_grid": [
+        [
+          16,
+          1,
+          1
+        ]
+      ],
+      "limitations": [
+        "L_bound_strict_us is None because HardwareProfile provides empirical measured envelopes rather than documented architectural upper bounds."
+      ]
+    }
+  },
+  "named_shared_axis": {
+    "original": {
+      "signatures": "fb7df76a7ded9afe2b36abd6",
+      "logical_ops": {
+        "neg_abs": 2048.0,
+        "add": 2048.0,
+        "div": 2048.0
+      },
+      "evaluated": 810,
+      "legal": 810,
+      "completeness": "exhaustive_declared_space",
+      "unresolved": 0,
+      "pure_kernel_us": 0.28172842150796823,
+      "scope": "unwitnessed",
+      "supported": "supported",
+      "interval": null,
+      "selected_objective_us": 3.481728341507968,
+      "modes": [
+        "retained_register",
+        "retained_shared",
+        "two_pass_recompute"
+      ],
+      "kernels": 1,
+      "chosen_grid": [
+        [
+          16,
+          1,
+          1
+        ]
+      ],
+      "limitations": [
+        "L_bound_strict_us is None because HardwareProfile provides empirical measured envelopes rather than documented architectural upper bounds."
+      ]
+    },
+    "normalized": {
+      "signatures": "fb7df76a7ded9afe2b36abd6",
+      "logical_ops": {
+        "neg_abs": 2048.0,
+        "add": 2048.0,
+        "div": 2048.0
+      },
+      "evaluated": 810,
+      "legal": 810,
+      "completeness": "exhaustive_declared_space",
+      "unresolved": 0,
+      "pure_kernel_us": 0.28172842150796823,
+      "scope": "unwitnessed",
+      "supported": "supported",
+      "interval": null,
+      "selected_objective_us": 3.481728341507968,
+      "modes": [
+        "retained_register",
+        "retained_shared",
+        "two_pass_recompute"
+      ],
+      "kernels": 1,
+      "chosen_grid": [
+        [
+          16,
+          1,
+          1
+        ]
+      ],
+      "limitations": [
+        "L_bound_strict_us is None because HardwareProfile provides empirical measured envelopes rather than documented architectural upper bounds."
+      ]
+    }
+  }
+}

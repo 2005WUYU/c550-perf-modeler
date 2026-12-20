@@ -39,6 +39,7 @@ ls "$out/reduce.json"
 ```
 
 - [方法与代码对照](RESEARCH_MAP.md)说明如何把编译器前端、策略搜索、物理建模和验证后端接起来。
+- [直接复用的上游代码与复现步骤](validation/upstream/README.md)涵盖 ISL 归约规范化、TileSight 周期排程和 Microsoft BitBLAS 临时内存分配。ISL 需要显式启用，另两项用于独立复核，均不改变默认离线结果。
 - [首轮真机记录](validation/plan_check/REPORT.md)和[结果表](validation/plan_check/C550-first-validation.csv)保留数值失败与对照实验。[第二轮结果表](validation/plan_check/C550-round2.csv)区分同调度复算、新搜索与历史计时。[第三轮](validation/plan_check/ROUND3.md)补齐第二轮 18 个核的[真机数值检查与计时记录](validation/plan_check/r3/measurements.csv)，并单列改动后的[归约对照](validation/plan_check/r3/folds/read_paths.csv)。
 - 首轮 4096³ 的两个原版 CPU 搜索已经跑完。[B 的下标为 k,n](validation/plan_check/square_nn-original-check.json) 和 [B 的下标为 n,k](validation/plan_check/square_nt-original-check.json) 两组均与各自压缩计算的预测文件逐字节相同。该检查只验证两种计算路径的一致性。
 - [验证后端说明](validation/plan_check/README.md)面向持有工具链或完整档案的使用者。它只支持部分表达式与调度。常规离线预测不依赖编译器和真机标签。

@@ -159,7 +159,12 @@ def _split_all_tokens(text: str) -> List[str]:
 
 def test_gate2_zero_operator_vendor_and_hardware_leaks() -> None:
     py_files = sorted(list(SPEC_DIR.rglob("*.py")) + list(ANALYSIS_DIR.rglob("*.py")))
-    assert len(py_files) == 9, f"Expected 9 R1 source files, found {[p.name for p in py_files]}"
+    assert {p.relative_to(SPEC_DIR.parent).as_posix() for p in py_files} == {
+        "spec/__init__.py", "spec/dtypes.py", "spec/expressions.py",
+        "spec/interpreter.py", "spec/numerics.py", "spec/workload.py",
+        "analysis/__init__.py", "analysis/distributed.py", "analysis/semantics.py",
+        "analysis/affine_folds.py",
+    }
 
     violations: List[str] = []
     all_forbidden_words = FORBIDDEN_OPERATOR_TOKENS | FORBIDDEN_VENDOR_TOKENS

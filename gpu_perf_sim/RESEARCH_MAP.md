@@ -4,6 +4,14 @@
 
 下文把各项工作当作工程参考，标明本仓库已经接通的部分和仍需验证的部分。方法对照不代表逐行移植了上游代码。SOLAR 一项引用上游项目文档。
 
+## 直接运行的上游实现
+
+| 来源 | 使用方式 | 当前证据 |
+|---|---|---|
+| [ISL](https://libisl.sourceforge.io/) 与 [islpy](https://documen.tician.de/islpy/) | [可选前端](src/gpu_perf_sim/analysis/affine_folds.py)直接调用整数关系运算，验证两个作用域的索引是否逐点对应 | 同一归一化公式的三种写法在启用后获得相同的候选签名，见[输入对照](validation/upstream/README.md) |
+| [TileSight 周期排程器](validation/upstream/tilesight/README.md) | 原样引入独立排程模块和测试，另写适配脚本 | 两个小图验证依赖环与资源冲突。未替换设备性能求解器 |
+| [Microsoft BitBLAS BestFit](validation/upstream/bitblas/README.md) | 原样引入分配器，重放临时块生命周期 | 一个实际计划与三个合成序列区分活跃字节峰值和分配池容量。未假定目标设备采用该分配器 |
+
 ## 从数学工作负载到候选程序
 
 | 研究工作 | 本项目采用的思路 | 实现范围 |
